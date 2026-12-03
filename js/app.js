@@ -3,6 +3,8 @@ import {
   killReadyAt, roleOf, canKill, validTargets, fmtTime, distance, winnerOf,
 } from './game.js';
 import { Net } from './net.js';
+import { Relay } from './relay.js';
+import { runDiagnostics, verdict } from './diag.js';
 
 /* ============================== hjälpare ============================== */
 const $ = (s, r = document) => r.querySelector(s);
@@ -48,7 +50,10 @@ const ICONS = {
 let session = store.get('impost:session');   // {code, pid, name, photo, host}
 let events = new Map();
 let sorted = [];
-let net = null;
+let net = null;     // P2P (PeerJS/WebRTC)
+let relay = null;   // reserv: publika MQTT-mäklare
+const relaySeen = new Map(); // händelse-id -> när den senast sågs på reläet
+let helloTimer = null, lastRelayHello = 0;
 let offset = store.get('impost:offset', 0);
 let bestRtt = Infinity;
 let state = derive([], Date.now());
@@ -93,35 +98,110 @@ function loadEvents() {
   sorted = sortEvents([...events.values()]);
 }
 
-function addEvents(list, fromPid) {
+/** via: 'local' (egen), 'p2p' eller 'relay'. */
+function addEvents(list, fromPid, via = 'local') {
   const fresh = [];
   for (const e of list || []) {
-    if (!okEvent(e) || events.has(e.id)) continue;
+    if (!okEvent(e)) continue;
+    if (via === 'relay') relaySeen.set(e.id, Date.now());
+    if (events.has(e.id)) continue;
     events.set(e.id, e);
     fresh.push(e);
   }
   if (!fresh.length) return;
   sorted = sortEvents([...events.values()]);
   saveSoon();
-  if (net) sendEvents(fresh, null, fromPid);
+  spread(fresh, fromPid, via);
   refresh();
 }
 
-function sendEvents(list, to, except) {
+/** Sprid nya händelser vidare – P2P till grannarna, och via reläet. */
+function spread(fresh, fromPid, via) {
+  if (net) {
+    for (const pid of net.openPids) {
+      if (pid === fromPid) continue;
+      // Kom det via reläet har de som själva hörs på reläet redan fått det.
+      if (via === 'relay' && relay && relay.hasPeer(pid)) continue;
+      sendEvents(fresh, pid);
+    }
+  }
+  if (!relay) return;
+  if (via === 'local') relayEvents(fresh);
+  else if (via === 'p2p') {
+    // Brygga: om ingen annan lagt ut det på reläet strax, gör vi det.
+    setTimeout(() => relayEvents(fresh.filter(e => !relaySeen.has(e.id))), 1200 + Math.random() * 1600);
+  }
+}
+
+function batches(list, max) {
+  const out = [];
   let batch = [], size = 0;
-  const flush = () => {
-    if (!batch.length) return;
-    const msg = { t: 'ev', evs: batch };
-    if (to) net.send(to, msg); else net.broadcast(msg, except);
-    batch = []; size = 0;
-  };
   for (const e of list) {
     const n = JSON.stringify(e).length;
-    if (size + n > 40000) flush();
+    if (batch.length && size + n > max) { out.push(batch); batch = []; size = 0; }
     batch.push(e); size += n;
   }
-  flush();
+  if (batch.length) out.push(batch);
+  return out;
 }
+
+function sendEvents(list, to) {
+  if (!net) return;
+  for (const b of batches(list, 40000)) net.send(to, { t: 'ev', evs: b });
+}
+
+function relayEvents(list) {
+  if (!relay || !relay.upCount || !list.length) return;
+  const t = Date.now();
+  for (const e of list) relaySeen.set(e.id, t);
+  for (const b of batches(list, 24000)) relay.send({ t: 'ev', evs: b });
+}
+
+/** Skicka till en spelare – direkt om vi har P2P, annars via reläet. */
+function sendTo(pid, msg) {
+  if (net && net.isConnected(pid)) return net.send(pid, msg);
+  if (relay) return relay.send(msg, pid);
+  return false;
+}
+const p2pTo = pid => !!(net && net.isConnected(pid));
+const reachable = pid => p2pTo(pid) || !!(relay && relay.hasPeer(pid));
+const linkUp = () => !!((net && net.serverUp) || (relay && relay.upCount));
+
+/* ---------- synk över reläet ---------- */
+function idHash() {
+  let x = 0;
+  for (const id of events.keys()) {
+    let h = 2166136261;
+    for (let i = 0; i < id.length; i++) h = Math.imul(h ^ id.charCodeAt(i), 16777619);
+    x ^= h >>> 0;
+  }
+  return x >>> 0;
+}
+function relayHelloSoon(delay = 0) {
+  if (!relay || helloTimer) return;
+  helloTimer = setTimeout(() => {
+    helloTimer = null;
+    if (!relay || !relay.upCount) return;
+    lastRelayHello = Date.now();
+    relay.send({ t: 'hello', ids: [...events.keys()] });
+  }, Math.max(delay, lastRelayHello + 2500 - Date.now()));
+}
+function onRelayHello(from, ids) {
+  const have = new Set(Array.isArray(ids) ? ids : []);
+  const at = Date.now();
+  const missing = sorted.filter(e => !have.has(e.id));
+  if (missing.length) {
+    // Hosten svarar direkt, övriga väntar lite och hoppar över det någon annan redan skickat.
+    setTimeout(() => {
+      if (!relay) return;
+      relayEvents(missing.filter(e => !((relaySeen.get(e.id) || 0) > at) && events.has(e.id)));
+    }, isHost() ? 0 : 500 + Math.random() * 2000);
+  }
+  if ([...have].some(id => !events.has(id))) relayHelloSoon(300 + Math.random() * 900);
+}
+setInterval(() => {
+  if (relay && relay.upCount && session) relay.send({ t: 'sum', n: events.size, h: idHash() });
+}, 15000);
 
 function emit(type, data = {}) {
   const e = { id: newId(), t: Math.round(now()), from: me(), type, ...data };
@@ -130,26 +210,56 @@ function emit(type, data = {}) {
 }
 
 /* ============================== nätverk ============================== */
+function stopNet(delay = 0) {
+  const n = net, r = relay;
+  net = null; relay = null;
+  clearTimeout(helloTimer); helloTimer = null; lastRelayHello = 0;
+  relaySeen.clear();
+  const kill = () => { if (n) n.destroy(); if (r) r.destroy(); };
+  if (delay) setTimeout(kill, delay); else kill();
+}
+
 function startNet() {
-  if (net) net.destroy();
-  net = new Net({
+  stopNet();
+  const q = new URLSearchParams(location.search);
+  if (q.get('p2p') !== 'off') {
+    net = new Net({
+      code: session.code,
+      pid: session.pid,
+      onOpen: onLinkUp,
+      onPeerOpen: pid => {
+        net.send(pid, { t: 'hello', ids: [...events.keys()] });
+        if (pid === HOST && !isHost()) syncClock();
+        renderNet();
+      },
+      onPeerClose: () => renderNet(),
+      onData: (from, d) => onData(from, d, 'p2p'),
+      onStatus: () => renderNet(),
+      onError: onNetError,
+    });
+  }
+  relay = new Relay({
     code: session.code,
     pid: session.pid,
-    onOpen: onNetOpen,
-    onPeerOpen: pid => {
-      net.send(pid, { t: 'hello', ids: [...events.keys()] });
-      if (pid === HOST && !isHost()) syncClock();
+    onData: (from, d) => onData(from, d, 'relay'),
+    onPeer: pid => {
+      if (pid === HOST && !isHost() && !p2pTo(HOST)) syncClock();
       renderNet();
     },
-    onPeerClose: () => renderNet(),
-    onData,
-    onStatus: () => renderNet(),
-    onError: onNetError,
+    onStatus: b => {
+      if (b && b.state === 'up') {
+        onLinkUp();
+        relayHelloSoon(relay.upCount > 1 ? 800 : 0);
+        // Egna händelser som skapades innan reläet var uppe.
+        relayEvents(sorted.filter(e => e.from === me() && !relaySeen.has(e.id)));
+      }
+      renderNet();
+    },
   });
   updateWanted();
 }
 
-function onNetOpen() {
+function onLinkUp() {
   if (ui.creating) {
     ui.creating = null;
     emit('join', { name: session.name, photo: session.photo });
@@ -169,23 +279,29 @@ function onNetError(err) {
     startNet();
     return;
   }
-  if (err.type === 'peer-unavailable' && err.pid === HOST && ui.joining && !state.players.has(HOST)) {
-    failConnect(`Hittade inget spel med koden ${ui.joining.code}. Kontrollera koden och att hosten har appen öppen.`);
-    return;
-  }
+  // Hosten saknas på signalservern – den kan ändå nås via reläet, så vänta.
+  if (err.type === 'peer-unavailable' && err.pid === HOST && ui.joining) ui.joining.noPeer = true;
   if (err.type === 'fatal') failConnect(err.message || 'Nätverksfel.');
 }
 
-function onData(from, d) {
+function onData(from, d, via) {
   switch (d.t) {
     case 'hello': {
+      if (via === 'relay') { onRelayHello(from, d.ids); break; }
       const have = new Set(Array.isArray(d.ids) ? d.ids : []);
       const missing = sorted.filter(e => !have.has(e.id));
       if (missing.length) sendEvents(missing, from);
       break;
     }
-    case 'ev': addEvents(d.evs, from); break;
-    case 'ping': net.send(from, { t: 'pong', t0: d.t0, th: now() }); break;
+    case 'sum':
+      if (via === 'relay' && (d.n !== events.size || d.h !== idHash())) relayHelloSoon(300 + Math.random() * 1500);
+      break;
+    case 'ev': addEvents(d.evs, from, via); break;
+    case 'ping': {
+      const pong = { t: 'pong', t0: d.t0, th: now() };
+      if (via === 'relay') { if (relay) relay.send(pong, from); } else if (net) net.send(from, pong);
+      break;
+    }
     case 'pong': {
       if (from !== HOST || isHost()) break;
       const t1 = Date.now();
@@ -206,7 +322,7 @@ function onData(from, d) {
 
 function syncClock() {
   bestRtt = Infinity;
-  for (let i = 0; i < 5; i++) setTimeout(() => net && net.send(HOST, { t: 'ping', t0: Date.now() }), i * 350);
+  for (let i = 0; i < 5; i++) setTimeout(() => session && sendTo(HOST, { t: 'ping', t0: Date.now() }), i * 350);
 }
 
 function wantedPids() {
@@ -220,6 +336,29 @@ function wantedPids() {
   return s;
 }
 function updateWanted() { if (net) net.setWanted(wantedPids()); }
+
+/** Läget under anslutning – visas på väntskärmen och i felmeddelandet. */
+function connDiag() {
+  const rows = [];
+  const srv = net ? (net.serverUp ? 'ok' : 'run') : 'off';
+  rows.push(['Signalserver', srv, srv === 'ok' ? 'ansluten' : srv === 'off' ? 'avstängd' : 'väntar…']);
+  if (relay) {
+    const up = relay.upCount;
+    rows.push(['Reläer', up ? 'ok' : relay.error ? 'bad' : 'run', relay.error || `${up} av ${relay.total}`]);
+  }
+  if (ui.joining) {
+    const found = state.players.has(HOST);
+    const seen = found || reachable(HOST);
+    rows.push(['Värden', seen ? 'ok' : 'run', seen ? 'hittad' : ui.joining.noPeer ? 'syns inte på servern – letar via relä…' : 'letar…']);
+  }
+  return rows;
+}
+function renderConnDiag() {
+  const box = $('#conn-diag');
+  if (!box) return;
+  const html = connDiag().map(([l, st, t]) => `<div class="diag-row ${st}"><span class="dot"></span><span class="lbl">${esc(l)}</span><span class="val">${esc(t)}</span></div>`).join('');
+  if (box.dataset.h !== html) { box.dataset.h = html; box.innerHTML = html; }
+}
 
 /* ============================== session ============================== */
 function saveSession() { if (session) store.set('impost:session', session); }
@@ -246,12 +385,14 @@ function startJoin(code, name, photo) {
 }
 
 function failConnect(msg) {
-  const n = net; net = null;
-  if (n) n.destroy();
+  stopNet();
   session = null; events = new Map(); sorted = [];
   ui.joining = null; ui.creating = null;
   refresh();
-  showMsgModal('Det gick inte', msg);
+  openModal(`<h3>Det gick inte</h3><p>${esc(msg)}</p><div class="actions"><button class="btn" id="mm-test">Testa anslutningen</button><button class="btn primary" id="mm-ok">OK</button></div>`, box => {
+    $('#mm-ok', box).addEventListener('click', closeModal);
+    $('#mm-test', box).addEventListener('click', openDiag);
+  });
 }
 
 function leaveGame(closeAll) {
@@ -259,14 +400,13 @@ function leaveGame(closeAll) {
     flushCfg();
     if (closeAll) emit('close'); else emit('leave', { pid: me() });
   }
-  const n = net; net = null;
-  setTimeout(() => n && n.destroy(), 900);
+  stopNet(1200);
   clearSession();
 }
 
 function clearSession() {
   if (session) store.del(`impost:ev:${session.code}`);
-  if (net) { net.destroy(); net = null; }
+  stopNet();
   store.del('impost:session');
   session = null; events = new Map(); sorted = [];
   ui.joining = null; ui.creating = null; ui.lastPhaseKey = null; ui.sigs = {};
@@ -399,7 +539,7 @@ function syncPlayers() {
       } else el.replaceWith(fresh);
       el = fresh;
     }
-    el.classList.toggle('off', !self && !(net && net.isConnected(p.pid)));
+    el.classList.toggle('off', !self && !reachable(p.pid));
     prev = el;
   }
   for (const [pid, el] of existing) {
@@ -1113,10 +1253,43 @@ function renderNet() {
   if (!session || ui.profileFor || ui.joining || ui.creating) { el.hidden = true; return; }
   el.hidden = false;
   const want = wantedPids();
-  const open = net ? [...want].filter(p => net.isConnected(p)).length : 0;
-  const st = !net || net.status !== 'online' ? 'offline' : open >= want.size ? 'online' : 'partial';
+  const open = [...want].filter(reachable).length;
+  const st = !linkUp() ? 'offline' : open >= want.size ? 'online' : 'partial';
   el.className = 'net ' + st;
   $('#net-txt').textContent = st === 'offline' ? 'offline' : `${open}/${want.size}`;
+}
+
+/* ---------- anslutningstest ---------- */
+function openDiag() {
+  const live = () => {
+    const rows = [];
+    if (net) rows.push(['Signalserver (P2P)', net.serverUp ? 'ok' : 'bad', net.serverUp ? 'ansluten' : 'inte ansluten']);
+    if (relay) for (const b of relay.status()) rows.push([`Relä ${b.name}`, b.state === 'up' ? 'ok' : b.state === 'down' ? 'bad' : 'run', b.state === 'up' ? 'ansluten' : b.state === 'down' ? (b.error || 'nere') : 'ansluter…']);
+    return rows;
+  };
+  const rowHTML = ([l, st, t, sub]) => `<div class="diag-row ${st}"><span class="dot"></span><span class="lbl">${esc(l)}${sub ? `<small>${esc(sub)}</small>` : ''}</span><span class="val">${esc(t)}</span></div>`;
+  openModal(`
+    <h3>Anslutningstest</h3>
+    <p class="muted" style="margin:0">Testar varje väg för sig – tar upp till 15 sekunder.</p>
+    <div class="diag" id="dg-rows"></div>
+    <p class="diag-verdict" id="dg-verdict"></p>
+    ${session ? `<div><div class="caps muted" style="font-size:11px;margin:4px 0 8px">I spelet just nu</div><div class="diag" id="dg-live">${live().map(rowHTML).join('')}</div></div>` : ''}
+    <button class="btn ghost" id="dg-x">Stäng</button>
+  `, box => {
+    $('#dg-x', box).addEventListener('click', closeModal);
+    runDiagnostics(rows => {
+      const el = $('#dg-rows', box);
+      if (!el || !el.isConnected) return;
+      el.innerHTML = rows.map(r => rowHTML([r.label, r.state, r.state === 'run' ? 'testar…' : r.text, r.sub])).join('');
+    }).then(rows => {
+      const el = $('#dg-verdict', box);
+      if (!el || !el.isConnected) return;
+      const v = verdict(rows);
+      el.textContent = v.text;
+      el.classList.add(v.good ? 'good' : 'bad');
+      console.info('Impost diag', JSON.stringify(rows.map(r => [r.label, r.state, r.text])));
+    });
+  });
 }
 
 $('#net').addEventListener('click', () => {
@@ -1126,8 +1299,9 @@ $('#net').addEventListener('click', () => {
     <h3>Sällskapet</h3>
     <div class="menu-info">${avatar(me(), 'sm')}<div><b>${esc(session.name)}</b><span>Kod ${esc(session.code)}${isHost() ? ' · du är värd' : ''}</span></div></div>
     <div><div class="caps muted" style="font-size:11px;margin-bottom:8px">Anslutningar</div>
-      <div class="peer-list">${want.map(p => `<span class="${net && net.isConnected(p) ? 'on' : ''}">${esc(pname(p))}</span>`).join('') || '<span>Inga andra gäster än</span>'}</div>
+      <div class="peer-list">${want.map(p => `<span class="${reachable(p) ? 'on' : ''}" title="${p2pTo(p) ? 'direkt' : reachable(p) ? 'via relä' : 'ej nåbar'}">${esc(pname(p))}${reachable(p) ? `<small>${p2pTo(p) ? 'direkt' : 'relä'}</small>` : ''}</span>`).join('') || '<span>Inga andra gäster än</span>'}</div>
       <p class="hint" style="text-align:left;margin-top:10px">Timern går ändå – appen återansluter av sig själv.</p></div>
+    <button class="btn" id="mn-diag">Testa anslutningen</button>
     ${isHost() && g ? '<button class="btn" id="mn-abort">Avbryt omgången</button>' : ''}
     ${isHost() ? '<button class="btn danger" id="mn-close">Avsluta för alla</button>' : '<button class="btn danger" id="mn-leave">Lämna spelet</button>'}
     <button class="btn ghost" id="mn-x">Stäng</button>
@@ -1136,6 +1310,7 @@ $('#net').addEventListener('click', () => {
       const b = e.target.closest('button');
       if (!b) return;
       if (b.id === 'mn-x') closeModal();
+      if (b.id === 'mn-diag') openDiag();
       if (b.id === 'mn-abort') { closeModal(); if (await confirmModal({ title: 'Avbryt omgången?', text: 'Alla skickas tillbaka till lobbyn.', ok: 'Avbryt omgången' })) { const g2 = state.game; if (g2) emit('reset', { gid: g2.id }); } }
       if (b.id === 'mn-close') { closeModal(); if (await confirmModal({ title: 'Avsluta spelet?', text: 'Spelet avslutas för alla gäster.', ok: 'Avsluta' })) leaveGame(true); }
       if (b.id === 'mn-leave') { closeModal(); if (await confirmModal({ title: 'Lämna spelet?', text: 'Du kan gå med igen med koden.', ok: 'Lämna' })) leaveGame(false); }
@@ -1214,10 +1389,11 @@ $('#btn-join').addEventListener('click', () => {
   openProfile('join');
 });
 $('#conn-cancel').addEventListener('click', () => {
-  if (net) net.destroy();
-  net = null; session = null; ui.joining = null; ui.creating = null;
+  stopNet();
+  session = null; ui.joining = null; ui.creating = null;
   refresh();
 });
+$('#btn-diag').addEventListener('click', openDiag);
 
 let camStream = null;
 function openProfile(mode) {
@@ -1339,11 +1515,18 @@ function stopGeo() {
   geoWatch = null;
   myLoc = null;
 }
+let locTick = 0;
 setInterval(() => {
   const g = state.game;
-  if (!net || !g || g.phase !== 'mingle' || !g.cfg.proximity || !g.alive[me()] || !myLoc || Date.now() - myLoc.at > 30000) return;
+  if (!session || !g || g.phase !== 'mingle' || !g.cfg.proximity || !g.alive[me()] || !myLoc || Date.now() - myLoc.at > 30000) return;
   const msg = { t: 'loc', lat: myLoc.lat, lon: myLoc.lon, acc: Math.round(myLoc.acc) };
-  for (const pid of g.pids) if (pid !== me() && g.alive[pid] && canKill(g, pid)) net.send(pid, msg);
+  const viaRelay = [];
+  for (const pid of g.pids) {
+    if (pid === me() || !g.alive[pid] || !canKill(g, pid)) continue;
+    if (p2pTo(pid)) net.send(pid, msg); else viaRelay.push(pid);
+  }
+  // Via reläet: ett gemensamt meddelande, var 5:e sekund.
+  if (relay && viaRelay.length && (++locTick % 2 === 0)) relay.send(msg, viaRelay);
 }, 2500);
 
 /* ============================== skärm & ljud ============================== */
@@ -1473,10 +1656,16 @@ function frame() {
   }
   refresh();
   setInterval(() => {
-    if (ui.joining && Date.now() - ui.joining.at > 25000) failConnect('Kunde inte ansluta till spelet. Kontrollera koden och internetanslutningen.');
-    else if (ui.creating && ui.creating.at && Date.now() - ui.creating.at > 25000) failConnect('Kunde inte nå servern. Kontrollera internetanslutningen.');
+    if (ui.joining && Date.now() - ui.joining.at > 35000) {
+      failConnect(linkUp()
+        ? `Hittade inget spel med koden ${ui.joining.code}. Kontrollera koden och att värden har appen öppen.`
+        : 'Kunde inte nå någon server – varken signalservern eller reläerna svarar. Kontrollera internet eller prova att byta mellan wifi och mobildata.');
+    } else if (ui.creating && ui.creating.at && Date.now() - ui.creating.at > 30000) {
+      failConnect('Kunde inte nå någon server – varken signalservern eller reläerna svarar. Kontrollera internet eller prova att byta mellan wifi och mobildata.');
+    }
+    if (ui.creating || ui.joining) renderConnDiag();
     refresh();
   }, 250);
   requestAnimationFrame(frame);
-  window.impost = { get state() { return state; }, get net() { return net; }, get session() { return session; }, emit, now };
+  window.impost = { get state() { return state; }, get net() { return net; }, get relay() { return relay; }, get session() { return session; }, emit, now, reach: () => [...wantedPids()].filter(reachable).length };
 })();

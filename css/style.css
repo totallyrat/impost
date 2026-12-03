@@ -526,3 +526,26 @@ body.is-host #e-wait { display: none; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; animation-delay: 0s !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
 }
+
+/* ---------- anslutningstest ---------- */
+.linkbtn { background: none; border: 0; padding: 6px; margin: 0 auto; display: block; font-family: var(--serif); font-size: 15px; font-style: italic; color: var(--muted); text-decoration: underline; text-decoration-color: var(--rule); text-underline-offset: 4px; cursor: pointer; }
+.linkbtn:active { color: var(--ox); }
+.diag { display: flex; flex-direction: column; border-top: 1px solid var(--rule); }
+.diag-row { display: flex; align-items: center; gap: 10px; padding: 8px 2px; border-bottom: 1px solid var(--rule); font-size: 16px; }
+.diag-row .dot { width: 9px; height: 9px; border-radius: 50%; flex: none; background: var(--rule); }
+.diag-row.ok .dot { background: var(--sage); }
+.diag-row.bad .dot { background: var(--ox); }
+.diag-row.run .dot { background: var(--brass); animation: pulse 1.2s ease-in-out infinite; }
+.diag-row .lbl { flex: 1; display: flex; flex-direction: column; text-align: left; }
+.diag-row .lbl small { font-size: 12px; color: var(--muted); font-style: italic; }
+.diag-row .val { font-style: italic; color: var(--ink2); text-align: right; max-width: 52%; }
+.diag-row.bad .val { color: var(--ox); }
+.diag-row.off { opacity: .55; }
+.conn-diag { width: min(100%, 330px); margin: 4px 0 6px; }
+.conn-diag:empty { display: none; }
+.modal .diag-verdict { font-style: italic; font-size: 16px; }
+.modal .diag-verdict:empty { display: none; }
+.modal .diag-verdict.good { color: var(--forest); }
+.modal .diag-verdict.bad { color: var(--ox); }
+.peer-list span small { font-size: 11px; margin-left: 6px; letter-spacing: .08em; text-transform: uppercase; opacity: .7; }
+@keyframes pulse { 50% { opacity: .3; } }

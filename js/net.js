@@ -18,7 +18,14 @@ function pidFromPeerId(code, id) {
   return id && id.toLowerCase().startsWith(pre) ? id.slice(pre.length) : null;
 }
 
-function serverOptions() {
+// Fler STUN-servrar än PeerJS standard (bara en från Google) + PeerJS egna TURN.
+export const ICE_SERVERS = [
+  { urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302', 'stun:stun2.l.google.com:19302'] },
+  { urls: 'stun:stun.cloudflare.com:3478' },
+  { urls: ['turn:eu-0.turn.peerjs.com:3478', 'turn:us-0.turn.peerjs.com:3478'], username: 'peerjs', credential: 'peerjsp' },
+];
+
+export function serverOptions() {
   const q = new URLSearchParams(location.search);
   const ps = q.get('ps'); // t.ex. ?ps=localhost:9000 för egen PeerJS-server
   if (!ps) return {};
@@ -50,6 +57,8 @@ export class Net {
   }
 
   get openCount() { return [...this.conns.values()].filter(r => r.conn.open).length; }
+  get openPids() { return [...this.conns.values()].filter(r => r.conn.open).map(r => r.pid); }
+  get serverUp() { return !!(this.peer && this.peer.open && !this.peer.disconnected); }
   isConnected(pid) { return this.conns.get(pid)?.conn.open; }
 
   setWanted(pids) {
@@ -92,7 +101,7 @@ export class Net {
     this._setStatus('connecting');
     let p;
     try {
-      p = new Peer(peerIdFor(this.code, this.pid), { debug: 1, ...serverOptions() });
+      p = new Peer(peerIdFor(this.code, this.pid), { debug: 1, config: { iceServers: ICE_SERVERS, sdpSemantics: 'unified-plan' }, ...serverOptions() });
     } catch (e) {
       this.cb.onError && this.cb.onError({ type: 'fatal', message: String(e) });
       return;

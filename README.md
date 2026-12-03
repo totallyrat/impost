@@ -18,6 +18,8 @@ Ett sällskapsspel om bluff, mord och misstanke – spelat på riktigt, med mobi
 
 - Statisk sida (HTML/CSS/JS-moduler), inget byggsteg – fungerar direkt på GitHub Pages.
 - Peer-to-peer via WebRTC ([PeerJS](https://peerjs.com), MIT, ligger i `vendor/`). PeerJS publika server används bara för att koppla ihop telefonerna.
+- **Reserv-relä:** parallellt går alla meddelanden även via fyra publika MQTT-mäklare (EMQX, HiveMQ, Mosquitto, shiftr.io – samma lista som [Trystero](https://github.com/dmotz/trystero) använder). Räcker att en av dem svarar. Allt krypteras med AES-GCM och en nyckel från spelkoden. Det gör att spelet fungerar även när PeerJS-servern är seg (se [peerjs#1350](https://github.com/peers/peerjs/issues/1350)) eller när mobilnätet stoppar WebRTC.
+- **Anslutningstest:** knappen "Testa anslutningen" på startsidan (och i menyn) testar signalservern, STUN, TURN och varje relä för sig.
 - Alla telefoner kopplas till varandra (mesh) och delar en händelselogg. Varje telefon räknar fram samma spelläge ur loggen + klockan, så timern och fasbytena fortsätter även om hostens mobil är avstängd. När hosten öppnar appen igen återansluter den automatiskt och hämtar det den missat.
 - Spelet sparas i `localStorage`, så en omladdad sida fortsätter där den var.
 
@@ -25,4 +27,4 @@ Ett sällskapsspel om bluff, mord och misstanke – spelat på riktigt, med mobi
 
 - GPS i mobiler är ungefär ±5–15 m utomhus och sämre inomhus. Mordavståndet går att ställa in, och närhetskravet kan stängas av.
 - Håll skärmen tänd under spelet (appen ber om det där det stöds). En släckt skärm pausar appen tills den öppnas igen.
-- Testa lokalt med egen signalserver: `?ps=127.0.0.1:9000`.
+- Testa lokalt med egen signalserver: `?ps=127.0.0.1:9000`. Egna reläer: `?relay=ws://127.0.0.1:9001`. Stäng av en väg: `?relay=off` eller `?p2p=off`.
