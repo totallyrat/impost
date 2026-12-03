@@ -1,0 +1,255 @@
+<!doctype html>
+<html lang="sv">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="theme-color" content="#ECE5D6">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Impost">
+<meta name="description" content="Impost – ett sällskapsspel om bluff, mord och misstanke. Spelas på riktigt, med mobilen.">
+<title>Impost</title>
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=EB+Garamond:ital,wght@0,400;0,500;0,600;1,400;1,500&family=Playfair+Display:ital,wght@0,400;0,500;1,400;1,500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body data-theme="paper">
+<div id="timerbg" aria-hidden="true"><div class="fill"></div></div>
+
+<main id="app">
+
+  <!-- START -->
+  <section id="s-home" class="screen paper framed">
+    <div class="home-hero">
+      <div class="crest anim" style="--d:0"><span>I</span></div>
+      <h1 class="logo anim" style="--d:1">Impost</h1>
+      <div class="ornament anim" style="--d:2"><i></i>❦<i></i></div>
+      <p class="tagline anim" style="--d:3">Ett sällskapsspel om bluff, mord &amp; misstanke</p>
+    </div>
+    <div class="home-actions anim" style="--d:4">
+      <button class="btn big primary" id="btn-host">Hosta ett spel</button>
+      <div class="divider">eller gå med</div>
+      <label class="code-input" id="code-input">
+        <input id="code-field" inputmode="text" autocapitalize="characters" autocomplete="off" autocorrect="off" spellcheck="false" maxlength="4" aria-label="Spelkod">
+        <span class="box"></span><span class="box"></span><span class="box"></span><span class="box"></span>
+      </label>
+      <button class="btn big" id="btn-join" disabled>Gå med</button>
+    </div>
+    <details class="rules anim" style="--d:5">
+      <summary>Spelets regler</summary>
+      <ol>
+        <li>En person hostar och får en kod på fyra tecken. Övriga skriver in koden.</li>
+        <li>Alla tar ett porträtt och skriver sitt namn. Hosten väljer roller och tider.</li>
+        <li>Håll på kortet för att se din roll. Släpp – kortet vänds tillbaka och du är klar.</li>
+        <li>Mingla. Timern räknar ned till mötet. Impostorn kan döda den som står nära.</li>
+        <li>Dör du blinkar skärmen röd – sätt dig ner där du är.</li>
+        <li>Ser du en död? Kalla till nödmöte (ett per person, tidigast två minuter in i rundan).</li>
+        <li>På mötet: diskutera, rösta, och visa sedan ditt röstkort för de andra.</li>
+      </ol>
+      <p class="muted">Håll skärmen tänd under spelet. Platsen används för att se vem som står nära.</p>
+    </details>
+  </section>
+
+  <!-- PROFIL -->
+  <section id="s-profile" class="screen paper">
+    <header class="bar">
+      <button class="icon-btn" id="prof-back" aria-label="Tillbaka">‹</button>
+      <h2 id="prof-title">Ditt porträtt</h2>
+      <span></span>
+    </header>
+    <div class="cam-wrap anim" style="--d:0">
+      <div class="cam" id="cam">
+        <div class="cam-inner">
+          <video id="cam-video" playsinline muted autoplay></video>
+          <img id="cam-photo" alt="" hidden>
+          <div class="cam-msg" id="cam-msg"></div>
+        </div>
+      </div>
+      <div class="cam-ctrls">
+        <button class="shutter" id="cam-shutter" aria-label="Ta bild"></button>
+        <button class="btn small" id="cam-retake" hidden>Ta om porträttet</button>
+        <label class="btn small" id="cam-file" hidden>Välj en bild<input type="file" accept="image/*" capture="user" hidden></label>
+      </div>
+    </div>
+    <input class="text anim" style="--d:1" id="prof-name" maxlength="14" placeholder="Ditt namn" autocomplete="nickname" enterkeyhint="done">
+    <button class="btn big primary anim" style="--d:2" id="prof-go">Fortsätt</button>
+    <p class="hint anim" style="--d:3">Kameran används för porträttet och platsen för att se vem som står nära under spelet.</p>
+  </section>
+
+  <!-- ANSLUTER -->
+  <section id="s-connecting" class="screen paper center">
+    <div class="spinner"></div>
+    <h2 id="conn-title">Ansluter…</h2>
+    <p class="muted" id="conn-sub"></p>
+    <button class="btn" id="conn-cancel">Avbryt</button>
+  </section>
+
+  <!-- LOBBY -->
+  <section id="s-lobby" class="screen paper scroll">
+    <header class="lobby-head anim" style="--d:0">
+      <div class="caps">Sällskapets kod</div>
+      <div class="bigcode" id="lobby-code">····</div>
+      <button class="btn small ghost" id="lobby-share">Dela länk</button>
+    </header>
+    <div class="sec-title caps anim" style="--d:1">Gäster <span class="count" id="lobby-count"></span></div>
+    <div class="player-grid" id="lobby-players"></div>
+    <div id="lobby-settings" class="anim" style="--d:2"></div>
+    <div class="lobby-foot">
+      <p class="warn" id="lobby-warn"></p>
+      <button class="btn big primary" id="lobby-start">Dela ut korten</button>
+      <p class="muted center-text" id="lobby-wait"><i>Väntar på att hosten delar ut korten…</i></p>
+    </div>
+  </section>
+
+  <!-- ROLLKORT -->
+  <section id="s-roles" class="screen felt center">
+    <h2 class="anim" style="--d:0">Ditt kort</h2>
+    <p class="sub anim" style="--d:1" id="roles-sub">Håll fingret på kortet för att se din roll.<br>Släpp för att låsa.</p>
+    <div class="card-slot" id="roles-slot"></div>
+    <div class="roles-status" id="roles-status"></div>
+    <button class="btn small host-only" id="roles-force">Börja ändå</button>
+  </section>
+
+  <!-- INTRO -->
+  <section id="s-intro" class="screen dark center">
+    <div class="caps anim" style="--d:0">Runda</div>
+    <div class="intro-round anim" style="--d:1" id="intro-round">I</div>
+    <div class="ornament anim" style="--d:2"><i></i>❦<i></i></div>
+    <div class="sub anim" style="--d:3">Sprid ut er.</div>
+    <div class="intro-count" id="intro-count"></div>
+  </section>
+
+  <!-- MINGEL -->
+  <section id="s-mingle" class="screen dark timed">
+    <header class="game-top anim" style="--d:0">
+      <div class="round-lbl" id="m-round">Runda I</div>
+      <button class="chip" id="m-role">Min roll</button>
+    </header>
+    <div class="timer-center anim" style="--d:1">
+      <div class="timer-time" id="m-time"></div>
+      <div class="timer-sub" id="m-sub">till mötet</div>
+    </div>
+    <div class="dead-banner" id="m-dead" hidden>
+      <div class="dead-x">Du är död</div>
+      <div>Sitt kvar där du föll. Inget prat.</div>
+    </div>
+    <div class="bottom-panel anim" style="--d:2">
+      <div class="kill-panel" id="m-kill" hidden>
+        <div class="panel-head"><span id="m-kill-title">I närheten</span><span class="cd" id="m-kill-cd"></span></div>
+        <div class="target-list" id="m-targets"></div>
+      </div>
+      <button class="btn emergency" id="m-emerg">
+        <span class="em-main"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 16v-5a6 6 0 0 1 12 0v5l1.5 2h-15z"/><path d="M10 20.5a2 2 0 0 0 4 0"/><path d="M12 3v2"/></svg>Nödmöte</span>
+        <span class="em-sub" id="m-emerg-sub"></span>
+      </button>
+    </div>
+  </section>
+
+  <!-- MÖTE -->
+  <section id="s-meeting" class="screen dark timed">
+    <div class="meet-head">
+      <svg class="bell" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 16v-5a6 6 0 0 1 12 0v5l1.5 2h-15z"/><path d="M10 20.5a2 2 0 0 0 4 0"/><path d="M12 3v2"/></svg>
+      <div class="meet-kind anim" style="--d:0" id="mt-kind">Möte</div>
+      <div class="meet-by anim" style="--d:1" id="mt-by"></div>
+    </div>
+    <div class="timer-center anim" style="--d:2">
+      <div class="timer-time" id="mt-time"></div>
+      <div class="timer-sub">Diskutera – sedan röstar ni</div>
+    </div>
+    <div class="bottom-panel">
+      <div class="alive-row" id="mt-alive"></div>
+      <p class="note" id="mt-me-dead" hidden>Du är död – lyssna, men tig.</p>
+      <button class="btn host-only" id="mt-skip">Börja rösta nu</button>
+    </div>
+  </section>
+
+  <!-- RÖSTNING -->
+  <section id="s-vote" class="screen felt timed-mini">
+    <div class="vote-head anim" style="--d:0">
+      <div class="top"><h2>Omröstning</h2><div class="mini-time" id="v-time"></div></div>
+      <div class="drain"><i id="v-drain"></i></div>
+      <p class="sub" id="v-sub">Vem är impostor?</p>
+    </div>
+    <div class="vote-grid" id="v-grid"></div>
+    <div class="vote-foot">
+      <button class="btn big primary" id="v-confirm" disabled>Välj ett kort</button>
+      <div class="vote-status" id="v-status" hidden></div>
+      <div class="muted center-text" id="v-progress"></div>
+    </div>
+  </section>
+
+  <!-- RÖSTKORT -->
+  <section id="s-votecards" class="screen felt center">
+    <h2 class="anim" style="--d:0">Visa din röst</h2>
+    <p class="sub anim" style="--d:1">Gå laget runt. Håll på kortet och visa de andra.</p>
+    <div class="card-slot" id="vc-slot"></div>
+    <div class="mini-time big anim" style="--d:2" id="vc-time"></div>
+    <button class="btn host-only" id="vc-skip">Räkna rösterna</button>
+  </section>
+
+  <!-- RESULTAT -->
+  <section id="s-result" class="screen paper scroll">
+    <div class="result-hero" id="r-hero"></div>
+    <div class="tally" id="r-tally"></div>
+    <div class="result-foot">
+      <div class="muted center-text" id="r-next"></div>
+      <button class="btn host-only" id="r-skip">Starta nästa runda nu</button>
+    </div>
+  </section>
+
+  <!-- SLUT -->
+  <section id="s-ended" class="screen paper scroll">
+    <div class="win-banner" id="e-banner"></div>
+    <div class="final-list" id="e-list"></div>
+    <div class="lobby-foot">
+      <button class="btn big primary host-only" id="e-lobby">Tillbaka till lobbyn</button>
+      <p class="muted center-text" id="e-wait"><i>Väntar på hosten…</i></p>
+    </div>
+  </section>
+
+  <!-- MEDDELANDE -->
+  <section id="s-msg" class="screen paper center framed">
+    <h2 id="msg-title"></h2>
+    <div class="ornament"><i></i>❦<i></i></div>
+    <p class="sub" id="msg-text"></p>
+    <button class="btn big" id="msg-btn">OK</button>
+  </section>
+</main>
+
+<!-- Status / meny -->
+<button id="net" class="net" hidden><span class="dot"></span><span id="net-txt"></span></button>
+
+<!-- Död -->
+<div id="o-death" class="overlay death" hidden>
+  <div class="death-inner">
+    <div class="death-title">Du dog.</div>
+    <div class="death-sub" id="death-sub">Sätt dig ner där du är.</div>
+    <button class="btn big" id="death-ok" hidden>Jag förstår</button>
+  </div>
+</div>
+
+<!-- Rollkort under spelet -->
+<div id="o-role" class="overlay dim" hidden>
+  <div class="overlay-body">
+    <p class="sub" style="color:#D3CAB8">Håll på kortet för att se din roll</p>
+    <div class="card-slot" id="o-role-slot"></div>
+    <button class="btn" id="o-role-close">Stäng</button>
+  </div>
+</div>
+
+<!-- Modal -->
+<div id="o-modal" class="overlay dim" hidden>
+  <div class="modal" id="modal-box"></div>
+</div>
+
+<div id="toast" class="toast" hidden></div>
+
+<script src="vendor/peerjs.min.js"></script>
+<script type="module" src="js/app.js"></script>
+</body>
+</html>

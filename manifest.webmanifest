@@ -1,0 +1,17 @@
+{
+  "name": "Impost",
+  "short_name": "Impost",
+  "description": "Ett sällskapsspel om bluff, mord och misstanke – på riktigt.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#ECE5D6",
+  "theme_color": "#ECE5D6",
+  "lang": "sv",
+  "icons": [
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml" }
+  ]
+}

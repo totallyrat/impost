@@ -1,1 +1,28 @@
-# impost
+# Impost
+
+Ett sällskapsspel om bluff, mord och misstanke – spelat på riktigt, med mobilen som verktyg.
+
+**Spela:** öppna sidan på GitHub Pages i mobilen. En person hostar och får en kod på fyra tecken, övriga skriver in koden.
+
+## Så funkar det
+
+1. Hosten väljer antal impostors, sheriffer, egna roller och alla tider.
+2. Alla tar ett porträtt med kameran och skriver sitt namn.
+3. Håll på 3D-kortet för att se din roll. Släpp – kortet vänds tillbaka och du är låst.
+4. Mingla. Timern (oxblod som sjunker) räknar ned till det obligatoriska mötet.
+5. Impostorn ser vem som står nära (GPS) och kan döda med jämna mellanrum. Offrets skärm blinkar rött.
+6. Nödmöte: ett per person, tidigast två minuter in i rundan.
+7. På mötet: diskutera, rösta på ett porträttkort, gå sedan laget runt och visa ditt röstkort.
+
+## Teknik
+
+- Statisk sida (HTML/CSS/JS-moduler), inget byggsteg – fungerar direkt på GitHub Pages.
+- Peer-to-peer via WebRTC ([PeerJS](https://peerjs.com), MIT, ligger i `vendor/`). PeerJS publika server används bara för att koppla ihop telefonerna.
+- Alla telefoner kopplas till varandra (mesh) och delar en händelselogg. Varje telefon räknar fram samma spelläge ur loggen + klockan, så timern och fasbytena fortsätter även om hostens mobil är avstängd. När hosten öppnar appen igen återansluter den automatiskt och hämtar det den missat.
+- Spelet sparas i `localStorage`, så en omladdad sida fortsätter där den var.
+
+## Bra att veta
+
+- GPS i mobiler är ungefär ±5–15 m utomhus och sämre inomhus. Mordavståndet går att ställa in, och närhetskravet kan stängas av.
+- Håll skärmen tänd under spelet (appen ber om det där det stöds). En släckt skärm pausar appen tills den öppnas igen.
+- Testa lokalt med egen signalserver: `?ps=127.0.0.1:9000`.
