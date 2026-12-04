@@ -36,6 +36,8 @@ function roman(n) {
   return s;
 }
 const ORN = '<div class="ornament"><i></i>❦<i></i></div>';
+/** Längsta ordet i en titel – används för att skala texten så att den ryms på kortet. */
+const fitN = t => Math.max(6, ...String(t || '').split(/\s+/).map(w => [...w].length));
 
 const svg = d => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
 const ICONS = {
@@ -422,7 +424,7 @@ const PHASE_SCREEN = {
 };
 const TIMED = new Set(['mingle', 'meeting']);
 const TIME_EL = { mingle: '#m-time', discuss: '#mt-time', vote: '#v-time', votecards: '#vc-time' };
-const THEME_COLOR = { paper: '#ECE5D6', felt: '#1E3027', dark: '#262523' };
+const THEME_COLOR = { paper: '#ECE5D6', felt: '#1E3027', dark: '#1F1E1C' };
 
 function refresh() {
   state = derive(sorted, now());
@@ -439,13 +441,21 @@ function show(screen) {
   let theme = 'paper';
   for (const s of $$('.screen')) {
     const on = s.id === 's-' + screen;
+    if (!on && s.classList.contains('active')) {
+      // Den gamla skärmen lyfts bort uppåt medan den nya stiger in underifrån.
+      s.classList.add('leave');
+      clearTimeout(s._lt);
+      s._lt = setTimeout(() => s.classList.remove('leave'), 700);
+    }
+    if (on) { clearTimeout(s._lt); s.classList.remove('leave'); }
     s.classList.toggle('active', on);
     if (on) theme = s.classList.contains('felt') ? 'felt' : s.classList.contains('dark') ? 'dark' : 'paper';
   }
+  if (!TIMED.has(screen)) setFill(0); // nästa timer fylls på underifrån
   document.body.dataset.theme = theme;
   document.body.classList.toggle('timed', TIMED.has(screen));
   const mc = $('meta[name="theme-color"]');
-  if (mc) mc.setAttribute('content', TIMED.has(screen) ? '#2F2D2A' : THEME_COLOR[theme]);
+  if (mc) mc.setAttribute('content', TIMED.has(screen) ? '#1F1E1C' : THEME_COLOR[theme]);
   ui.sigs = {};
 }
 
@@ -479,7 +489,7 @@ function render() {
   }
   document.body.classList.toggle('is-dead', !!(g && g.pids.includes(mine) && !g.alive[mine]));
   if (g && g.pids.includes(mine)) checkDeath(g);
-  if (!$('#o-role').hidden && !(g && ['mingle', 'discuss', 'vote'].includes(g.phase))) $('#o-role').hidden = true;
+  if (!$('#o-role').hidden && !(g && ['mingle', 'discuss', 'vote'].includes(g.phase))) hideOverlay($('#o-role'));
   renderNet();
   updateWanted();
   manageGeo(g);
@@ -552,7 +562,11 @@ function syncPlayers() {
 function renderLobby() {
   const s = state;
   const host = isHost();
-  $('#lobby-code').textContent = session.code;
+  const codeEl = $('#lobby-code');
+  if (codeEl.dataset.c !== session.code) {
+    codeEl.dataset.c = session.code;
+    codeEl.innerHTML = [...session.code].map((ch, i) => `<span style="--l:${i}">${esc(ch)}</span>`).join('');
+  }
   syncPlayers();
   $('#lobby-count').textContent = s.lobby.length;
   if (host) renderHostSettings(); else renderSettingsSummary();
@@ -767,6 +781,7 @@ function createCard(inner, { onSeen, minHold = 700, deal = true } = {}) {
     const py = Math.max(-0.5, Math.min(0.5, (y - r.top) / r.height - 0.5));
     el.style.setProperty('--tx', `${(py * 16).toFixed(1)}deg`);
     el.style.setProperty('--ty', `${(px * 16).toFixed(1)}deg`);
+    el.style.setProperty('--gx', px.toFixed(3)); // glansen följer lutningen
   };
   el.addEventListener('pointerdown', e => {
     if (active !== null) return;
@@ -789,6 +804,7 @@ function createCard(inner, { onSeen, minHold = 700, deal = true } = {}) {
     el.classList.remove('flipped');
     el.style.setProperty('--tx', '0deg');
     el.style.setProperty('--ty', '0deg');
+    el.style.setProperty('--gx', '0');
     idleTimer = setTimeout(() => el.classList.add('idle'), 1000);
     if (held >= minHold && onSeen) onSeen();
   };
@@ -828,7 +844,7 @@ function roleCardHTML(g, pid) {
       <div class="cf-who">${esc(pname(pid))}</div>
       <div class="cf-body">
         <div class="cf-icon">${icon}</div>
-        <div class="cf-name">${esc(r.name)}</div>
+        <div class="cf-name" style="--n:${fitN(r.name)}">${esc(r.name)}</div>
         <div class="cf-team">${esc(t.name)}</div>
         <div class="cf-orn">— ❦ —</div>
         <p class="cf-desc">${esc(r.desc)}</p>
@@ -841,7 +857,7 @@ function voteCardHTML(target) {
   let body;
   if (target === 'skip') body = `<div class="cf-icon">${ICONS.skip}</div><div class="cf-name">Avstod</div><p class="cf-desc">Jag lade ingen röst.</p>`;
   else if (!target) body = `<div class="cf-icon">${ICONS.skip}</div><div class="cf-name">Ingen röst</div><p class="cf-desc">Tiden tog slut innan jag röstade.</p>`;
-  else body = `${avatar(target, 'xl')}<div class="cf-name">${esc(pname(target))}</div>`;
+  else body = `${avatar(target, 'xl')}<div class="cf-name" style="--n:${fitN(pname(target))}">${esc(pname(target))}</div>`;
   return cardBack(true) + `
     <div class="card-face card-front vote-front" style="--rc:#1E2A3A">
       <div class="corner tl"><b>R</b></div>
@@ -978,9 +994,9 @@ $('#m-role').addEventListener('click', () => {
   const slot = $('#o-role-slot');
   slot.dataset.key = '';
   ensureCard(slot, 'peek:' + Date.now(), () => roleCardHTML(g, me()), { deal: false });
-  $('#o-role').hidden = false;
+  showOverlay($('#o-role'));
 });
-$('#o-role-close').addEventListener('click', () => { $('#o-role').hidden = true; });
+$('#o-role-close').addEventListener('click', () => hideOverlay($('#o-role')));
 
 /* ---------- möte ---------- */
 function renderMeeting(g) {
@@ -1175,7 +1191,7 @@ function renderResult(g) {
   }
   const ending = winnerOf(g);
   const secs = Math.max(0, Math.ceil(rem / 1000));
-  $('#r-next').innerHTML = ending ? `<i>Spelet avgörs om ${secs} s…</i>` : `<i>Runda ${roman(g.round + 1)} börjar om ${secs} s – sprid ut er.</i>`;
+  $('#r-next').textContent = ending ? `Spelet avgörs om ${secs} s…` : `Runda ${roman(g.round + 1)} börjar om ${secs} s – sprid ut er.`;
   $('#r-skip').textContent = ending ? 'Visa slutresultatet' : 'Starta nästa runda nu';
 }
 $('#r-skip').addEventListener('click', () => {
@@ -1239,13 +1255,13 @@ function checkDeath(g) {
     ? `${pname(d.by)} var inte impostor. Sätt dig ner där du står.`
     : d.how === 'shot' ? 'Sheriffen fick dig. Sätt dig ner där du står.'
       : 'Sätt dig ner där du står. Inget prat.';
-  $('#o-death').hidden = false;
+  showOverlay($('#o-death'));
   $('#death-ok').hidden = true;
   setTimeout(() => { $('#death-ok').hidden = false; }, 3500);
   sound.death();
   vibrate([600, 200, 600, 200, 900]);
 }
-$('#death-ok').addEventListener('click', () => { $('#o-death').hidden = true; });
+$('#death-ok').addEventListener('click', () => hideOverlay($('#o-death')));
 
 /* ---------- nätverksstatus & meny ---------- */
 function renderNet() {
@@ -1319,17 +1335,34 @@ $('#net').addEventListener('click', () => {
 });
 
 /* ---------- modal & toast ---------- */
+/** Visa ett överlägg (avbryter en pågående stängning). */
+function showOverlay(el) {
+  clearTimeout(el._ct);
+  el.classList.remove('closing');
+  el.hidden = false;
+}
+/** Stäng med en kort uttoning i stället för att bara försvinna. */
+function hideOverlay(el, after) {
+  if (el.hidden || el.classList.contains('closing')) return;
+  el.classList.add('closing');
+  clearTimeout(el._ct);
+  el._ct = setTimeout(() => {
+    el.hidden = true;
+    el.classList.remove('closing');
+    if (after) after();
+  }, 420);
+}
 function openModal(html, bind) {
   const box = $('#modal-box');
   const fresh = box.cloneNode(false);
   box.replaceWith(fresh);
   fresh.innerHTML = html;
-  $('#o-modal').hidden = false;
+  showOverlay($('#o-modal'));
   if (bind) bind(fresh);
 }
 function closeModal() {
-  $('#o-modal').hidden = true;
-  $('#modal-box').innerHTML = '';
+  const box = $('#modal-box');
+  hideOverlay($('#o-modal'), () => { if (box.isConnected) box.innerHTML = ''; });
   if (ui.modalResolve) { const r = ui.modalResolve; ui.modalResolve = null; r(false); }
 }
 $('#o-modal').addEventListener('click', e => { if (e.target.id === 'o-modal') closeModal(); });
@@ -1342,7 +1375,7 @@ function confirmModal({ title, text, ok = 'OK', cancel = 'Avbryt' }) {
         const b = e.target.closest('[data-a]');
         if (!b) return;
         ui.modalResolve = null;
-        $('#o-modal').hidden = true;
+        hideOverlay($('#o-modal'));
         resolve(b.dataset.a === '1');
       });
     });
@@ -1360,7 +1393,10 @@ function toast(msg, bad = false) {
   t.className = 'toast' + (bad ? ' bad' : '');
   t.hidden = false;
   clearTimeout(t._h);
-  t._h = setTimeout(() => { t.hidden = true; }, 4000);
+  t._h = setTimeout(() => {
+    t.classList.add('out');
+    t._h = setTimeout(() => { t.hidden = true; }, 400);
+  }, 4000);
 }
 
 /* ============================== start & profil ============================== */
@@ -1588,21 +1624,40 @@ document.addEventListener('visibilitychange', () => {
 const fillEl = $('#timerbg');
 let lastTimeKey = '';
 let lastSec = -1;
+/** Siffror som rullar: den gamla faller ut nedåt, den nya faller in ovanifrån. */
 function setTimerDigits(el, txt) {
   const chars = [...txt];
   if (el.dataset.len !== String(chars.length)) {
     el.dataset.len = chars.length;
-    el.innerHTML = chars.map(c => (c === ':' ? '<span class="c">:</span>' : '<span class="d"><span></span></span>')).join('');
+    el.innerHTML = chars.map(c => (c === ':' ? '<span class="c">:</span>' : '<span class="d"><span class="v"></span></span>')).join('');
   }
   chars.forEach((c, i) => {
     if (c === ':') return;
-    const inner = el.children[i].firstElementChild;
-    if (inner.textContent === c) return;
+    const box = el.children[i];
+    const cur = box.querySelector('.v');
+    if (cur.textContent === c) return;
     const n = document.createElement('span');
+    n.className = 'v';
     n.textContent = c;
-    if (inner.textContent !== '') n.className = 'roll';
-    inner.replaceWith(n);
+    for (const o of box.querySelectorAll('.out')) o.remove();
+    if (cur.textContent !== '') {
+      cur.className = 'out';
+      cur.addEventListener('animationend', () => cur.remove(), { once: true });
+      n.classList.add('in');
+    } else cur.remove();
+    box.appendChild(n);
   });
+}
+let lastFill = 0, refillTimer = null;
+function setFill(f) {
+  // Stort hopp uppåt (ny fas) => fyll på mjukt underifrån i stället för att blinka till.
+  if (f - lastFill > 0.12) {
+    fillEl.classList.add('refill');
+    clearTimeout(refillTimer);
+    refillTimer = setTimeout(() => fillEl.classList.remove('refill'), 1900);
+  }
+  lastFill = f;
+  fillEl.style.setProperty('--f', f.toFixed(4));
 }
 function frame() {
   const g = state.game;
@@ -1612,7 +1667,7 @@ function frame() {
     const total = g.phaseEnd - g.phaseStart;
     const rem = Math.max(0, g.phaseEnd - t);
     const f = total > 0 && isFinite(total) ? Math.min(1, rem / total) : 0;
-    if (TIMED.has(ui.screen)) fillEl.style.setProperty('--f', f.toFixed(4));
+    if (TIMED.has(ui.screen)) setFill(f);
     if (g.phase === 'vote') $('#v-drain').style.setProperty('--f', f.toFixed(4));
     const txt = fmtTime(rem);
     const el = $(sel);
