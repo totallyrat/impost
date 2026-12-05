@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
-<meta name="theme-color" content="#ECE5D6">
+<meta name="theme-color" content="#1F1E1C">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
@@ -18,13 +18,14 @@
 <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@400;500;600;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="css/style.css">
 </head>
-<body data-theme="paper">
+<body data-theme="dark">
 <div id="timerbg" aria-hidden="true"><div class="fill"></div></div>
+<div id="flash" aria-hidden="true"></div>
 
 <main id="app">
 
   <!-- START -->
-  <section id="s-home" class="screen paper framed">
+  <section id="s-home" class="screen dark framed">
     <div class="home-hero">
       <div class="crest" aria-hidden="true"><svg viewBox="0 0 84 84"><circle cx="42" cy="42" r="41" style="--c:258"/><circle class="b" cx="42" cy="42" r="35.5" style="--c:224"/></svg><span>I</span></div>
       <h1 class="logo" aria-label="Impost"><span style="--l:0">I</span><span style="--l:1">m</span><span style="--l:2">p</span><span style="--l:3">o</span><span style="--l:4">s</span><span style="--l:5">t</span></h1>
@@ -57,7 +58,7 @@
   </section>
 
   <!-- PROFIL -->
-  <section id="s-profile" class="screen paper">
+  <section id="s-profile" class="screen dark">
     <header class="bar">
       <button class="icon-btn" id="prof-back" aria-label="Tillbaka">‹</button>
       <h2 id="prof-title">Ditt porträtt</h2>
@@ -83,7 +84,7 @@
   </section>
 
   <!-- ANSLUTER -->
-  <section id="s-connecting" class="screen paper center">
+  <section id="s-connecting" class="screen dark center">
     <div class="spinner" aria-hidden="true"><i></i><i></i><span>❦</span></div>
     <h2 id="conn-title">Ansluter…</h2>
     <p class="muted" id="conn-sub"></p>
@@ -92,7 +93,7 @@
   </section>
 
   <!-- LOBBY -->
-  <section id="s-lobby" class="screen paper scroll">
+  <section id="s-lobby" class="screen dark scroll">
     <header class="lobby-head anim" style="--d:0">
       <div class="caps">Sällskapets kod</div>
       <div class="bigcode" id="lobby-code">····</div>
@@ -109,7 +110,7 @@
   </section>
 
   <!-- ROLLKORT -->
-  <section id="s-roles" class="screen felt center">
+  <section id="s-roles" class="screen dark center">
     <h2 class="anim" style="--d:0">Ditt kort</h2>
     <p class="sub anim" style="--d:1" id="roles-sub">Håll fingret på kortet för att se din roll.<br>Släpp för att låsa.</p>
     <div class="card-slot" id="roles-slot"></div>
@@ -152,6 +153,20 @@
     </div>
   </section>
 
+  <!-- SAMLING: nödmöte / möte -->
+  <section id="s-gather" class="screen dark center gather">
+    <svg class="bell" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 16v-5a6 6 0 0 1 12 0v5l1.5 2h-15z"/><path d="M10 20.5a2 2 0 0 0 4 0"/><path d="M12 3v2"/></svg>
+    <div class="g-title" id="g-title">Nödmöte!</div>
+    <div class="meet-by" id="g-by"></div>
+    <p class="sub" id="g-sub"></p>
+    <div class="alive-row" id="g-alive"></div>
+    <div class="g-foot">
+      <button class="btn big primary host-only" id="g-start">Starta möte</button>
+      <p class="muted center-text not-host" id="g-wait">Väntar på att hosten startar mötet…</p>
+      <button class="btn" id="g-fallback" hidden>Starta mötet ändå</button>
+    </div>
+  </section>
+
   <!-- MÖTE -->
   <section id="s-meeting" class="screen dark timed">
     <div class="meet-head">
@@ -170,42 +185,25 @@
     </div>
   </section>
 
-  <!-- RÖSTNING -->
-  <section id="s-vote" class="screen felt timed-mini">
-    <div class="vote-head anim" style="--d:0">
-      <div class="top"><h2>Omröstning</h2><div class="mini-time" id="v-time"></div></div>
+  <!-- RÖSTNING → RÖSTKORT → RESULTAT (en och samma skärm) -->
+  <section id="s-vote" class="screen dark vote-screen">
+    <div class="vote-head anim" style="--d:0" id="v-head">
+      <div class="top"><h2 id="v-title">Omröstning</h2><div class="mini-time" id="v-time"></div></div>
       <div class="drain"><i id="v-drain"></i></div>
-      <p class="sub" id="v-sub">Vem är impostor?</p>
+      <p class="sub" id="v-sub"></p>
     </div>
-    <div class="vote-grid" id="v-grid"></div>
-    <div class="vote-foot">
-      <button class="btn big primary" id="v-confirm" disabled>Välj ett kort</button>
-      <div class="vote-status" id="v-status" hidden></div>
-      <div class="muted center-text" id="v-progress"></div>
+    <div class="carousel" id="v-car"></div>
+    <div class="vote-foot" id="v-foot">
+      <button class="btn big primary" id="v-btn">Rösta</button>
+      <div class="vc-timer" id="vc-wrap" hidden><div class="timer-time small" id="vc-time"></div><div class="caps muted">kvar att visa korten</div></div>
+      <div class="vote-status" id="v-status"></div>
+      <button class="btn host-only" id="vc-skip" hidden>Räkna rösterna</button>
     </div>
-  </section>
-
-  <!-- RÖSTKORT -->
-  <section id="s-votecards" class="screen felt center">
-    <h2 class="anim" style="--d:0">Visa din röst</h2>
-    <p class="sub anim" style="--d:1">Gå laget runt. Håll på kortet och visa de andra.</p>
-    <div class="card-slot" id="vc-slot"></div>
-    <div class="mini-time big anim" style="--d:2" id="vc-time"></div>
-    <button class="btn host-only" id="vc-skip">Räkna rösterna</button>
-  </section>
-
-  <!-- RESULTAT -->
-  <section id="s-result" class="screen paper scroll">
-    <div class="result-hero" id="r-hero"></div>
-    <div class="tally" id="r-tally"></div>
-    <div class="result-foot">
-      <div class="muted center-text" id="r-next"></div>
-      <button class="btn host-only" id="r-skip">Starta nästa runda nu</button>
-    </div>
+    <div class="rstage" id="r-stage"></div>
   </section>
 
   <!-- SLUT -->
-  <section id="s-ended" class="screen paper scroll">
+  <section id="s-ended" class="screen dark scroll">
     <div class="win-banner" id="e-banner"></div>
     <div class="final-list" id="e-list"></div>
     <div class="lobby-foot">
@@ -215,7 +213,7 @@
   </section>
 
   <!-- MEDDELANDE -->
-  <section id="s-msg" class="screen paper center framed">
+  <section id="s-msg" class="screen dark center framed">
     <h2 id="msg-title"></h2>
     <div class="ornament"><i></i>❦<i></i></div>
     <p class="sub" id="msg-text"></p>

@@ -11,8 +11,9 @@ Ett sällskapsspel om bluff, mord och misstanke – spelat på riktigt, med mobi
 3. Håll på 3D-kortet för att se din roll. Släpp – kortet vänds tillbaka och du är låst.
 4. Mingla. Timern (oxblod som sjunker) räknar ned till det obligatoriska mötet.
 5. Impostorn ser vem som står nära (GPS) och kan döda med jämna mellanrum. Offrets skärm blinkar rött.
-6. Nödmöte: ett per person, tidigast två minuter in i rundan.
-7. På mötet: diskutera, rösta på ett porträttkort, gå sedan laget runt och visa ditt röstkort.
+6. Nödmöte: ett per person, tidigast två minuter in i rundan. Allas skärmar blinkar "Nödmöte!" tills hosten trycker "Starta möte" vid bordet (om hosten är borta kan någon annan starta efter 20 s).
+7. På mötet: diskutera, svep bland porträttkorten och rösta ("Rösta" → "Säker?"). Gå sedan laget runt och håll på ditt kort för att visa rösten.
+8. Resultatet: topp 3 i ett diagram, den utröstades bild landar på ett kort som vänds och visar rollen, och bilden krossas på väggen med alla spelare.
 
 ## Teknik
 

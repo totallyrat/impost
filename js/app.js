@@ -1,6 +1,6 @@
 import {
   HOST, TEAMS, ABILITIES, mergeConfig, sortEvents, derive, validateSetup, assignRoles,
-  killReadyAt, roleOf, canKill, validTargets, fmtTime, distance, winnerOf,
+  killReadyAt, roleOf, canKill, validTargets, fmtTime, distance, winnerOf, GATHER_FALLBACK,
 } from './game.js';
 import { Net } from './net.js';
 import { Relay } from './relay.js';
@@ -76,7 +76,7 @@ let geoWatch = null;
 let geoError = '';
 
 /* ============================== händelser ============================== */
-const TYPES = new Set(['join', 'leave', 'config', 'start', 'reset', 'close', 'seen', 'advance', 'kill', 'emergency', 'vote']);
+const TYPES = new Set(['join', 'leave', 'config', 'start', 'reset', 'close', 'seen', 'advance', 'kill', 'emergency', 'meetstart', 'vote']);
 function okEvent(e) {
   if (!e || typeof e !== 'object' || typeof e.id !== 'string' || e.id.length > 48) return false;
   if (typeof e.t !== 'number' || !isFinite(e.t) || typeof e.from !== 'string' || e.from.length > 16) return false;
@@ -419,12 +419,13 @@ function clearSession() {
 
 /* ============================== rendering ============================== */
 const PHASE_SCREEN = {
-  roles: 'roles', intro: 'intro', mingle: 'mingle', discuss: 'meeting',
-  vote: 'vote', votecards: 'votecards', result: 'result', ended: 'ended',
+  roles: 'roles', intro: 'intro', mingle: 'mingle', gather: 'gather', discuss: 'meeting',
+  // röstning, röstkort och resultat är samma skärm – bara det som behövs ändras
+  vote: 'vote', votecards: 'vote', result: 'vote', ended: 'ended',
 };
 const TIMED = new Set(['mingle', 'meeting']);
-const TIME_EL = { mingle: '#m-time', discuss: '#mt-time', vote: '#v-time', votecards: '#vc-time' };
-const THEME_COLOR = { paper: '#ECE5D6', felt: '#1E3027', dark: '#1F1E1C' };
+const TIME_EL = { mingle: '#m-time', discuss: '#mt-time', vote: '#v-time', votecards: '#vc-time', result: '#r-time' };
+const THEME_COLOR = { paper: '#1F1E1C', felt: '#1F1E1C', dark: '#1F1E1C' };
 
 function refresh() {
   state = derive(sorted, now());
@@ -454,6 +455,7 @@ function show(screen) {
   if (!TIMED.has(screen)) setFill(0); // nästa timer fylls på underifrån
   document.body.dataset.theme = theme;
   document.body.classList.toggle('timed', TIMED.has(screen));
+  document.body.classList.toggle('flashing', screen === 'gather');
   const mc = $('meta[name="theme-color"]');
   if (mc) mc.setAttribute('content', TIMED.has(screen) ? '#1F1E1C' : THEME_COLOR[theme]);
   ui.sigs = {};
@@ -475,21 +477,21 @@ function render() {
   else screen = PHASE_SCREEN[g.phase] || 'lobby';
   show(screen);
   if (session && !ui.creating && !ui.joining) phaseEffects(g);
+  if (!(screen === 'vote' && g && g.phase === 'result')) clearStage();
 
   switch (screen) {
     case 'lobby': renderLobby(); break;
     case 'roles': renderRoles(g); break;
     case 'intro': $('#intro-round').textContent = roman(1); break;
     case 'mingle': renderMingle(g); break;
+    case 'gather': renderGather(g); break;
     case 'meeting': renderMeeting(g); break;
     case 'vote': renderVote(g); break;
-    case 'votecards': renderVoteCards(g); break;
-    case 'result': renderResult(g); break;
     case 'ended': renderEnded(g); break;
   }
   document.body.classList.toggle('is-dead', !!(g && g.pids.includes(mine) && !g.alive[mine]));
   if (g && g.pids.includes(mine)) checkDeath(g);
-  if (!$('#o-role').hidden && !(g && ['mingle', 'discuss', 'vote'].includes(g.phase))) hideOverlay($('#o-role'));
+  if (!$('#o-role').hidden && !(g && ['mingle', 'gather', 'discuss', 'vote'].includes(g.phase))) hideOverlay($('#o-role'));
   renderNet();
   updateWanted();
   manageGeo(g);
@@ -824,20 +826,21 @@ function ensureCard(slot, key, htmlFn, opts) {
 
 const cardBack = vote => `<div class="card-face card-back ${vote ? 'vote' : ''}"><div class="cb-inner"><div class="cb-logo">${vote ? 'Röst' : 'Impost'}</div><div class="cb-emblem"><span class="q">${vote ? 'R' : 'I'}</span></div><div class="cb-logo" style="transform:rotate(180deg)">${vote ? 'Röst' : 'Impost'}</div></div></div>`;
 
-function roleCardHTML(g, pid) {
+function roleCardHTML(g, pid) { return cardBack(false) + roleFace(g, pid, true); }
+function roleFace(g, pid, withMates) {
   const r = roleOf(g, pid);
   const t = TEAMS[r.team] || TEAMS.crew;
   const col = safeColor(r.color);
   const icon = ICONS[r.icon] || ICONS.mask;
   let mates = '';
-  if (r.team === 'impostor' && g.cfg.impostorsSeeEachOther) {
+  if (withMates && r.team === 'impostor' && g.cfg.impostorsSeeEachOther) {
     const others = g.pids.filter(q => q !== pid && roleOf(g, q).team === 'impostor');
     mates = others.length
       ? `<div class="cf-mates">I ditt lag<div class="m">${others.map(q => `<span>${avatar(q, 'xs')}${esc(pname(q))}</span>`).join('')}</div></div>`
       : '<div class="cf-mates">Du är ensam i ditt lag</div>';
   }
   const ini = esc((r.name || '?').slice(0, 1).toUpperCase());
-  return cardBack(false) + `
+  return `
     <div class="card-face card-front" style="--rc:${col}">
       <div class="corner tl"><b>${ini}</b>${icon}</div>
       <div class="corner br"><b>${ini}</b>${icon}</div>
@@ -850,20 +853,6 @@ function roleCardHTML(g, pid) {
         <p class="cf-desc">${esc(r.desc)}</p>
         ${mates}
       </div>
-    </div>`;
-}
-
-function voteCardHTML(target) {
-  let body;
-  if (target === 'skip') body = `<div class="cf-icon">${ICONS.skip}</div><div class="cf-name">Avstod</div><p class="cf-desc">Jag lade ingen röst.</p>`;
-  else if (!target) body = `<div class="cf-icon">${ICONS.skip}</div><div class="cf-name">Ingen röst</div><p class="cf-desc">Tiden tog slut innan jag röstade.</p>`;
-  else body = `${avatar(target, 'xl')}<div class="cf-name" style="--n:${fitN(pname(target))}">${esc(pname(target))}</div>`;
-  return cardBack(true) + `
-    <div class="card-face card-front vote-front" style="--rc:#1E2A3A">
-      <div class="corner tl"><b>R</b></div>
-      <div class="corner br"><b>R</b></div>
-      <div class="cf-who">${esc(pname(me()))} röstade på</div>
-      <div class="cf-body">${body}</div>
     </div>`;
 }
 
@@ -998,6 +987,40 @@ $('#m-role').addEventListener('click', () => {
 });
 $('#o-role-close').addEventListener('click', () => hideOverlay($('#o-role')));
 
+/* ---------- samling: alla till bordet ---------- */
+function renderGather(g) {
+  const m = g.meeting || {};
+  const emerg = m.kind === 'emergency';
+  document.body.classList.toggle('flash-calm', !emerg);
+  const sig = JSON.stringify([m.kind, m.by, m.t, g.pids.map(p => g.alive[p]), isHost(), !!g.alive[me()]]);
+  if (ui.sigs.gather !== sig) {
+    ui.sigs.gather = sig;
+    $('#g-title').textContent = emerg ? 'Nödmöte!' : 'Möte!';
+    const by = $('#g-by');
+    by.classList.toggle('plain', !emerg);
+    by.innerHTML = emerg
+      ? `${avatar(m.by, 'sm')}<span>${esc(pname(m.by))} slog larm</span>`
+      : '<span>Tiden är ute</span>';
+    $('#g-sub').textContent = isHost()
+      ? 'Samla alla vid bordet och tryck när alla är på plats.'
+      : g.alive[me()] ? 'Gå till bordet. Mötet börjar när alla är där.' : 'Du är död – sätt dig vid bordet, men var tyst.';
+    $('#g-alive').innerHTML = g.pids.map((p, i) => `<div class="a ${g.alive[p] ? '' : 'dead'}" style="--i:${i}">${avatar(p, 'sm')}</div>`).join('');
+  }
+  // Reserv om värden är borta: efter en stund får vem som helst starta.
+  const waited = now() - g.phaseStart;
+  $('#g-fallback').hidden = isHost() || !(waited > GATHER_FALLBACK * 1000 && (!reachable(HOST) || waited > 60000));
+}
+$('#g-start').addEventListener('click', () => {
+  const g = state.game;
+  if (g && g.phase === 'gather') { emit('meetstart', { gid: g.id, round: g.round }); vibrate(30); }
+});
+$('#g-fallback').addEventListener('click', async () => {
+  if (await confirmModal({ title: 'Starta mötet?', text: 'Gör det bara om hosten inte kan. Diskussionen börjar för alla.', ok: 'Starta' })) {
+    const g = state.game;
+    if (g && g.phase === 'gather') emit('meetstart', { gid: g.id, round: g.round });
+  }
+});
+
 /* ---------- möte ---------- */
 function renderMeeting(g) {
   const m = g.meeting || {};
@@ -1009,7 +1032,7 @@ function renderMeeting(g) {
     by.classList.toggle('plain', m.kind !== 'emergency');
     by.innerHTML = m.kind === 'emergency'
       ? `${avatar(m.by, 'sm')}<span>${esc(pname(m.by))} slog larm</span>`
-      : '<span>Tiden är ute – samlas i mötesrummet</span>';
+      : '<span>Tiden är ute – diskutera</span>';
     $('#mt-alive').innerHTML = g.pids.map((p, i) => `<div class="a ${g.alive[p] ? '' : 'dead'}" style="--i:${i}">${avatar(p, 'sm')}</div>`).join('');
   }
   $('#mt-me-dead').hidden = !!g.alive[me()];
@@ -1019,185 +1042,604 @@ $('#mt-skip').addEventListener('click', () => {
   if (g && g.phase === 'discuss') emit('advance', { gid: g.id, phase: 'discuss', round: g.round });
 });
 
-/* ---------- röstning ---------- */
-function voteCardEl(g, p, i) {
-  const isSkip = p === 'skip';
-  const ini = isSkip ? '—' : esc(pname(p).slice(0, 1).toUpperCase());
-  const portrait = isSkip
-    ? `<div class="vc-portrait skip">${ICONS.skip}</div>`
-    : `<div class="vc-portrait">${avatar(p)}</div>`;
-  return `<button class="vcard" data-vote="${esc(p)}" style="--i:${i};--r:${i % 2 ? 1 : -1}">
-    <div class="vc-deal"><div class="vc-face">
-      <span class="vc-idx tl">${ini}</span><span class="vc-idx br">${ini}</span>
-      ${portrait}
-      <div class="vc-name">${isSkip ? 'Avstå' : esc(pname(p))}</div>
-      <div class="stamp"><span>Röst<br>lagd</span></div>
-    </div></div>
-    ${isSkip ? '' : '<span class="seal" title="Har röstat">✓</span>'}
-  </button>`;
+/* ---------- röstning: korten i en karusell ---------- */
+// Kortets läge som funktion av avståndet från mitten (i antal kort):
+// x i kortbredder, skala, vridning (grader), synlighet och nedtoning.
+const CAR = { x: [0, .43, .73, .92], s: [1, .7, .54, .44], r: [0, 9, 13, 15], o: [1, 1, .96, 0], dim: [0, .26, .46, .7] };
+const lerpTab = (t, a) => {
+  a = Math.min(a, t.length - 1);
+  const i = Math.min(t.length - 2, Math.floor(a));
+  return t[i] + (t[i + 1] - t[i]) * (a - i);
+};
+const car = { key: '', mode: '', ids: [], pos: 0, vel: 0, target: null, drag: null, raf: 0, idx: -1, locked: false, wheelT: 0 };
+const carEl = $('#v-car');
+const carW = () => carEl._cw || (carEl._cw = carEl.querySelector('.vslot')?.offsetWidth || 220);
+const carStep = () => carW() * 0.62; // så många pixlar man drar för att byta ett kort
+const carClampIdx = p => Math.max(0, Math.min(car.ids.length - 1, Math.round(p)));
+
+/** Vilket kort har jag den här rundan? pick = väljer, sealed = röstat, none = hann inte, dead = ingen röst. */
+function myBallot(g) {
+  const mine = me();
+  if (g.phase === 'vote') {
+    if (!g.alive[mine]) return { mode: 'dead' };
+    return g.votes[mine] ? { mode: 'sealed', target: g.votes[mine] } : { mode: 'pick' };
+  }
+  const r = g.phase === 'votecards' ? g.pending : g.result;
+  if (!r) return { mode: 'dead' };
+  if (r.votes[mine]) return { mode: 'sealed', target: r.votes[mine] };
+  if (r.noVote.includes(mine)) return { mode: 'none' };
+  return { mode: 'dead' };
 }
 
-function layoutVote() {
-  const grid = $('#v-grid');
-  const cards = $$('.vcard', grid);
-  const sel = grid.dataset.sel || '';
-  const selEl = sel ? cards.find(c => c.dataset.vote === sel) : null;
-  if (!selEl) {
-    for (const c of cards) { c.style.transform = ''; c.classList.remove('sel', 'away'); }
+function ballotCardHTML(id) {
+  const skip = id === 'skip', none = id == null;
+  const p = skip || none ? null : id;
+  const name = skip ? 'Avstå' : none ? 'Ingen röst' : pname(p);
+  const ini = p ? esc(name.slice(0, 1).toUpperCase()) : '–';
+  const sub = p === me() ? 'Du själv' : skip ? 'Rösta inte på någon' : none ? 'Tiden tog slut' : '';
+  const who = p ? `${pname(me())} röstade på` : skip ? `${pname(me())} avstod` : '';
+  return `<div class="vcard"><div class="card-tilt"><div class="card-inner">
+    <div class="card-face vfront">
+      <div class="corner tl"><b>${ini}</b></div><div class="corner br"><b>${ini}</b></div>
+      <div class="vf-who">${esc(who)}</div>
+      <div class="vf-portrait ${p ? '' : 'icon'}">${p ? avatar(p) : ICONS.skip}</div>
+      <div class="vf-name" style="--n:${fitN(name)}">${esc(name)}</div>
+      <div class="vf-sub">${esc(sub)}</div>
+      <i class="vdim"></i>
+    </div>
+    <div class="card-face card-back vote vback"><div class="cb-inner"><div class="cb-logo">Röst</div><div class="cb-emblem"><span class="q">R</span></div><div class="vb-label">Röstat</div></div></div>
+  </div></div></div>`;
+}
+
+function buildCarousel(ids, start, sealed) {
+  car.ids = ids;
+  car.pos = start; car.vel = 0; car.target = null; car.drag = null; car.idx = -1;
+  car.locked = sealed;
+  carEl._cw = 0;
+  carEl.innerHTML = ids.map((id, i) => `<div class="vslot" data-i="${i}" style="--k:${Math.abs(i - start)}">${ballotCardHTML(id)}</div>`).join('');
+  if (sealed) carEl.querySelector('.vcard').classList.add('voted');
+  carEl.classList.remove('dealt');
+  void carEl.offsetWidth;
+  carEl.classList.add('dealt');
+  carLayout();
+}
+
+function carLayout() {
+  const slots = carEl.querySelectorAll('.vslot');
+  if (!slots.length) return;
+  const cw = carW();
+  slots.forEach((el, i) => {
+    const d = i - car.pos, a = Math.abs(d), sg = Math.sign(d);
+    const x = sg * lerpTab(CAR.x, a) * cw;
+    el.style.transform = `translate3d(${x.toFixed(1)}px,0,0) rotateY(${(-sg * lerpTab(CAR.r, a)).toFixed(2)}deg) scale(${lerpTab(CAR.s, a).toFixed(4)})`;
+    el.style.opacity = lerpTab(CAR.o, a).toFixed(3);
+    el.style.zIndex = String(100 - Math.round(a * 10));
+    el.style.visibility = a > 3.05 ? 'hidden' : '';
+    el.style.setProperty('--dim', lerpTab(CAR.dim, a).toFixed(3));
+  });
+  const idx = carClampIdx(car.pos);
+  if (idx !== car.idx) {
+    const first = car.idx === -1;
+    car.idx = idx;
+    if (!first && car.mode === 'pick') { vibrate(6); sound.card(); }
+    if (ui.voteArm && ui.voteArm.id !== car.ids[idx]) ui.voteArm = null;
+    renderVoteBtn();
+  }
+}
+
+/** Fjäder mot målkortet (kritiskt dämpad: snabb, utan att studsa förbi). */
+function carAnimate() {
+  if (car.raf) return;
+  let last = performance.now();
+  const step = ts => {
+    const dt = Math.min(0.034, Math.max(0, (ts - last) / 1000));
+    last = ts;
+    if (!car.drag && car.target != null) {
+      const k = 110, c = 2 * Math.sqrt(k);
+      car.vel += (-k * (car.pos - car.target) - c * car.vel) * dt;
+      car.pos += car.vel * dt;
+      if (Math.abs(car.pos - car.target) < 0.001 && Math.abs(car.vel) < 0.01) { car.pos = car.target; car.vel = 0; car.target = null; }
+    }
+    carLayout();
+    car.raf = car.drag || car.target != null ? requestAnimationFrame(step) : 0;
+  };
+  car.raf = requestAnimationFrame(step);
+}
+
+carEl.addEventListener('pointerdown', e => {
+  const g = state.game;
+  if (!g || car.drag) return;
+  const slot = e.target.closest('.vslot');
+  if (car.mode === 'pick' && !car.locked) {
+    e.preventDefault();
+    try { carEl.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+    car.drag = { id: e.pointerId, x0: e.clientX, p0: car.pos, moved: false, slot, samples: [[performance.now(), e.clientX]] };
+    car.target = null; car.vel = 0;
+    carAnimate();
+  } else if (car.mode === 'sealed' && g.phase === 'votecards' && slot) {
+    // Visa rösten: håll för att vända kortet.
+    e.preventDefault();
+    try { carEl.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+    car.drag = { id: e.pointerId, peek: true };
+    peek(true, e);
+  }
+});
+carEl.addEventListener('pointermove', e => {
+  const d = car.drag;
+  if (!d || d.id !== e.pointerId) return;
+  if (d.peek) { peekTilt(e); return; }
+  const dx = e.clientX - d.x0;
+  if (Math.abs(dx) > 7) d.moved = true;
+  const raw = d.p0 - dx / carStep();
+  const max = car.ids.length - 1;
+  car.pos = raw < 0 ? raw * 0.3 : raw > max ? max + (raw - max) * 0.3 : raw; // gummiband vid kanterna
+  const t = performance.now();
+  d.samples.push([t, e.clientX]);
+  while (d.samples.length > 2 && t - d.samples[0][0] > 120) d.samples.shift();
+});
+const carUp = e => {
+  const d = car.drag;
+  if (!d || d.id !== e.pointerId) return;
+  car.drag = null;
+  if (d.peek) { peek(false); return; }
+  const t = performance.now();
+  const s = d.samples.filter(([st]) => t - st < 110);
+  let v = 0; // kort per sekund
+  if (s.length >= 2) {
+    const [t0, x0] = s[0], [t1, x1] = s[s.length - 1];
+    if (t1 - t0 > 0) v = -((x1 - x0) / (t1 - t0)) * 1000 / carStep();
+  }
+  v = Math.max(-40, Math.min(40, v));
+  if (!d.moved && d.slot) { car.target = +d.slot.dataset.i; car.vel = 0; } // tryck på ett kort = gå dit
+  else { car.vel = v; car.target = carClampIdx(car.pos + v * 0.24); } // snabbare svep = fler kort
+  carAnimate();
+};
+carEl.addEventListener('pointerup', carUp);
+carEl.addEventListener('pointercancel', carUp);
+carEl.addEventListener('lostpointercapture', carUp);
+carEl.addEventListener('contextmenu', e => e.preventDefault());
+carEl.addEventListener('wheel', e => {
+  if (car.mode !== 'pick' || car.locked || !car.ids.length) return;
+  e.preventDefault();
+  const dl = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+  car.pos = Math.max(-0.35, Math.min(car.ids.length - 0.65, car.pos + dl / (carStep() * 1.4)));
+  car.target = null; car.vel = 0;
+  carLayout();
+  clearTimeout(car.wheelT);
+  car.wheelT = setTimeout(() => { car.target = carClampIdx(car.pos); carAnimate(); }, 130);
+}, { passive: false });
+document.addEventListener('keydown', e => {
+  if (ui.screen !== 'vote' || car.mode !== 'pick' || car.locked) return;
+  if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+  car.target = carClampIdx((car.target ?? car.idx) + (e.key === 'ArrowRight' ? 1 : -1));
+  carAnimate();
+});
+window.addEventListener('resize', () => { carEl._cw = 0; if (car.ids.length) carLayout(); });
+
+function peek(on, e) {
+  const c = carEl.querySelector('.vcard');
+  if (!c) return;
+  c.classList.toggle('peek', on);
+  if (on) { sound.flip(); vibrate(15); peekTilt(e); } else { c.style.setProperty('--tx', '0deg'); c.style.setProperty('--ty', '0deg'); }
+}
+function peekTilt(e) {
+  const c = carEl.querySelector('.vcard');
+  if (!c) return;
+  const r = c.getBoundingClientRect();
+  const px = Math.max(-0.5, Math.min(0.5, (e.clientX - r.left) / r.width - 0.5));
+  const py = Math.max(-0.5, Math.min(0.5, (e.clientY - r.top) / r.height - 0.5));
+  c.style.setProperty('--tx', `${(py * 14).toFixed(1)}deg`);
+  c.style.setProperty('--ty', `${(px * 14).toFixed(1)}deg`);
+}
+
+function renderVoteBtn() {
+  const g = state.game;
+  const btn = $('#v-btn');
+  if (!g || g.phase !== 'vote' || car.mode !== 'pick') return;
+  const id = car.ids[car.idx];
+  const armed = !!(ui.voteArm && ui.voteArm.id === id && Date.now() < ui.voteArm.until);
+  btn.classList.toggle('armed', armed);
+  const txt = armed ? 'Säker?' : id === 'skip' ? 'Avstå' : 'Rösta';
+  if (btn.textContent !== txt) btn.textContent = txt;
+}
+$('#v-btn').addEventListener('click', () => {
+  const g = state.game;
+  if (!g || g.phase !== 'vote' || car.mode !== 'pick' || car.locked || !car.ids.length) return;
+  const idx = carClampIdx(car.target ?? car.pos);
+  const id = car.ids[idx];
+  if (ui.voteArm && ui.voteArm.id === id && Date.now() < ui.voteArm.until) {
+    ui.voteArm = null;
+    castVote(g, id, idx);
+  } else {
+    ui.voteArm = { id, until: Date.now() + 3200 };
+    clearTimeout(ui.voteArmT);
+    ui.voteArmT = setTimeout(renderVoteBtn, 3250);
+    car.target = idx;
+    carAnimate();
+    vibrate(20);
+    sound.tick();
+    renderVoteBtn();
+  }
+});
+
+/** Lägg rösten: kortet vänds till "Röstat" och de andra korten flyger bort. */
+function castVote(g, id, idx) {
+  const prevKey = car.key;
+  car.key = `${g.id}:${g.round}:sealed:${id}`;
+  car.mode = 'sealed';
+  car.locked = true;
+  emit('vote', { gid: g.id, round: g.round, target: id });
+  const g2 = state.game;
+  if (!g2 || g2.votes[me()] !== id) {
+    car.key = prevKey; car.mode = 'pick'; car.locked = false;
+    toast('Rösten gick inte igenom – försök igen.', true);
+    render();
     return;
   }
-  const S = cards.length > 9 ? 1.32 : 1.42;
-  const cx = selEl.offsetLeft + selEl.offsetWidth / 2;
-  const cy = selEl.offsetTop + selEl.offsetHeight / 2;
-  const hw = selEl.offsetWidth * S / 2;
-  const hh = selEl.offsetHeight * S / 2;
-  const W = grid.clientWidth;
-  const H = Math.max(grid.scrollHeight, grid.clientHeight);
-  const pad = 6;
-  let tx = 0, ty = 0;
-  if (cx - hw < pad) tx = pad - (cx - hw); else if (cx + hw > W - pad) tx = W - pad - (cx + hw);
-  if (cy - hh < pad) ty = pad - (cy - hh); else if (cy + hh > H - pad) ty = H - pad - (cy + hh);
-  for (const c of cards) {
-    if (c === selEl) {
-      c.classList.add('sel');
-      c.classList.remove('away');
-      c.style.transform = `translate(${tx.toFixed(1)}px, ${ty.toFixed(1)}px) scale(${S})`;
-      continue;
-    }
-    c.classList.remove('sel');
-    c.classList.add('away');
-    const ox = c.offsetLeft + c.offsetWidth / 2 - (cx + tx);
-    const oy = c.offsetTop + c.offsetHeight / 2 - (cy + ty);
-    const d = Math.hypot(ox, oy) || 1;
-    const push = 34 * Math.max(0.25, 1 - d / (W * 0.95));
-    c.style.transform = `translate(${(ox / d * push).toFixed(1)}px, ${(oy / d * push).toFixed(1)}px) rotate(${(ox / d * 4).toFixed(1)}deg) scale(.88)`;
-  }
+  sound.seal();
+  vibrate([30, 60, 30]);
+  car.target = idx; car.vel = 0;
+  carAnimate();
+  const slots = [...carEl.querySelectorAll('.vslot')];
+  const center = slots[idx];
+  setTimeout(() => center.querySelector('.vcard').classList.add('voted'), 140);
+  slots.forEach((s, i) => {
+    if (i === idx) return;
+    const sg = Math.sign(i - idx), k = Math.abs(i - idx);
+    s.firstElementChild.animate(
+      [{ transform: 'none', opacity: 1 }, { transform: `translate3d(${sg * 90}vw, ${-3 * k}vh, 0) rotate(${sg * 18}deg)`, opacity: 0 }],
+      { duration: 650, delay: 40 + 70 * Math.min(k, 3), easing: 'cubic-bezier(.55,0,.8,.3)', fill: 'forwards' });
+  });
+  const key = car.key;
+  setTimeout(() => {
+    if (car.key !== key) return;
+    slots.forEach((s, i) => { if (i !== idx) s.remove(); });
+    center.dataset.i = 0;
+    car.ids = [id]; car.idx = 0; car.pos = 0; car.target = null; car.vel = 0;
+    carLayout();
+  }, 1250);
 }
-window.addEventListener('resize', () => { if (ui.screen === 'vote') layoutVote(); });
 
 function renderVote(g) {
-  const mine = me();
-  const alive = g.alive[mine];
-  const myVote = g.votes[mine];
-  const aliveP = g.pids.filter(p => g.alive[p]);
-  const nVoted = aliveP.filter(p => g.votes[p]).length;
-  const grid = $('#v-grid');
-  const key = `${g.id}:${g.round}`;
-  if (grid.dataset.key !== key) {
-    grid.dataset.key = key;
-    grid.dataset.sel = '';
-    const ids = [...g.pids, 'skip'];
-    grid.style.setProperty('--cols', ids.length <= 4 ? 2 : ids.length <= 9 ? 3 : 4);
-    grid.innerHTML = ids.map((p, i) => voteCardEl(g, p, i)).join('');
-  }
-  const locked = !alive || !!myVote;
-  for (const el of $$('.vcard', grid)) {
-    const p = el.dataset.vote;
-    const dead = p !== 'skip' && !g.alive[p];
-    el.classList.toggle('dead', dead);
-    el.disabled = dead || locked;
-    el.classList.toggle('has-voted', p !== 'skip' && !!g.votes[p]);
-    el.classList.toggle('sealed', !!myVote && p === myVote);
-  }
-  const sel = myVote || ui.vote || '';
-  if (grid.dataset.sel !== sel) { grid.dataset.sel = sel; layoutVote(); }
-
-  $('#v-progress').textContent = `${nVoted} av ${aliveP.length} har röstat`;
-  const confirm = $('#v-confirm');
-  const status = $('#v-status');
-  confirm.hidden = locked;
-  status.hidden = !locked;
-  if (!alive) {
-    $('#v-sub').textContent = 'Du är död och röstar inte.';
-    status.textContent = 'Lyssna och vänta på resultatet.';
-  } else if (myVote) {
-    $('#v-sub').textContent = 'Din röst är förseglad.';
-    status.textContent = myVote === 'skip' ? 'Du avstod. Väntar på de andra…' : `Du röstade på ${pname(myVote)}. Väntar på de andra…`;
-  } else {
-    $('#v-sub').textContent = 'Vem är impostor? Välj ett kort.';
-    confirm.disabled = !ui.vote;
-    confirm.textContent = !ui.vote ? 'Välj ett kort' : ui.vote === 'skip' ? 'Avstå från att rösta' : `Rösta på ${pname(ui.vote)}`;
-  }
-}
-$('#v-grid').addEventListener('click', e => {
-  const b = e.target.closest('.vcard');
-  if (!b || b.disabled) return;
-  ui.vote = ui.vote === b.dataset.vote ? null : b.dataset.vote;
-  vibrate(12);
-  sound.flip();
-  render();
-});
-$('#v-confirm').addEventListener('click', () => {
-  const g = state.game;
-  if (!g || g.phase !== 'vote' || !ui.vote) return;
-  emit('vote', { gid: g.id, round: g.round, target: ui.vote });
-  vibrate([30, 60, 30]);
-  sound.seal();
-});
-
-/* ---------- röstkort ---------- */
-function renderVoteCards(g) {
-  const r = g.pending;
-  const mine = me();
-  const slot = $('#vc-slot');
-  const voted = r && (r.votes[mine] || r.noVote.includes(mine));
-  if (!voted) {
-    if (slot.dataset.key !== 'dead') {
-      slot.dataset.key = 'dead';
-      slot.innerHTML = '<p class="sub">Du var död under röstningen<br>och har inget röstkort.</p>';
+  const ph = g.phase;
+  const scr = $('#s-vote');
+  scr.classList.toggle('vs-pick', ph === 'vote');
+  scr.classList.toggle('vs-cards', ph === 'votecards');
+  scr.classList.toggle('vs-result', ph === 'result');
+  const b = myBallot(g);
+  const key = `${g.id}:${g.round}:${b.mode}:${b.target || ''}`;
+  if (car.key !== key) {
+    car.key = key;
+    car.mode = b.mode;
+    ui.voteArm = null;
+    if (b.mode === 'dead') {
+      car.ids = [];
+      carEl.innerHTML = `<div class="v-dead"><div class="h2">Ingen röst</div><p class="sub">${g.alive[me()] ? 'Du var död under röstningen.' : 'Du är död och röstar inte. Lyssna och vänta på resultatet.'}</p></div>`;
+    } else if (b.mode === 'pick') {
+      const ids = [...g.pids.filter(p => g.alive[p]), 'skip'];
+      buildCarousel(ids, Math.floor((ids.length - 1) / 2), false);
+    } else {
+      buildCarousel([b.mode === 'none' ? null : b.target], 0, b.mode === 'sealed');
     }
-  } else {
-    ensureCard(slot, `vote:${g.id}:${g.round}`, () => voteCardHTML(r.votes[mine]), {});
   }
+  const aliveP = g.pids.filter(p => g.alive[p]);
+  const nVoted = ph === 'vote' ? aliveP.filter(p => g.votes[p]).length : 0;
+  const sig = JSON.stringify([ph, b.mode, nVoted, aliveP.length]);
+  if (ui.sigs.vote !== sig && ph !== 'result') { // under resultatet tonar huvudet bara bort
+    ui.sigs.vote = sig;
+    $('#v-title').textContent = ph === 'vote' ? 'Omröstning' : ph === 'votecards' ? 'Visa din röst' : 'Resultat';
+    const SUB = {
+      vote: { pick: 'Svep bland korten. Vem är impostor?', sealed: 'Din röst är lagd.', dead: 'Du är död och röstar inte.' },
+      votecards: { sealed: 'Gå laget runt. Håll på kortet och visa vem du röstade på.', none: 'Du hann inte rösta.', dead: 'Du hade ingen röst den här gången.' },
+    };
+    $('#v-sub').textContent = SUB[ph]?.[b.mode] || '';
+    $('#v-btn').hidden = !(ph === 'vote' && b.mode === 'pick');
+    $('#vc-wrap').hidden = ph !== 'votecards';
+    $('#vc-skip').hidden = ph !== 'votecards';
+    $('#v-status').textContent = ph !== 'vote' ? ''
+      : b.mode === 'sealed' ? `Väntar på de andra · ${nVoted} av ${aliveP.length} har röstat`
+        : `${nVoted} av ${aliveP.length} har röstat`;
+  }
+  renderVoteBtn();
+  if (ph === 'result') ensureStage(g);
 }
 $('#vc-skip').addEventListener('click', () => {
   const g = state.game;
   if (g && g.phase === 'votecards') emit('advance', { gid: g.id, phase: 'votecards', round: g.round });
 });
 
-/* ---------- resultat ---------- */
-function renderResult(g) {
+/* ---------- resultat: koreografi, synkad mot fasens start ---------- */
+// Alla animationer får fördröjningen (tidpunkt − hur långt in i fasen vi är),
+// så alla telefoner visar samma ögonblick – och den som laddar om hamnar rätt.
+const stage = { key: '', anims: [], timers: [], bars: [] };
+const stageEl = $('#r-stage');
+
+function clearStage() {
+  if (!stage.key) return;
+  stage.key = '';
+  stage.timers.forEach(clearTimeout);
+  const anims = stage.anims;
+  stage.anims = []; stage.timers = []; stage.bars = [];
+  // Låt skärmen hinna tona ut innan allt nollställs.
+  const wipe = () => { anims.forEach(a => a.cancel()); if (!stage.key) stageEl.innerHTML = ''; };
+  if (ui.screen === 'vote') wipe(); else setTimeout(wipe, 800);
+}
+
+function ensureStage(g) {
   const r = g.result;
   if (!r) return;
-  const rem = g.phaseEnd - now();
-  const sig = JSON.stringify([g.id, g.round, r.ejected]);
-  if (ui.sigs.result !== sig) {
-    ui.sigs.result = sig;
-    let hero = '<div class="caps muted seq" style="--s:0">Rösterna är räknade</div>';
-    let tallyDelay = 3.2;
-    if (r.ejected) {
-      const role = g.roleDefs[r.ejectedRole];
-      const imp = role.team === 'impostor';
-      hero += `<div class="ej">${avatar(r.ejected, 'xl')}</div><h1 class="seq" style="--s:1.5">${esc(pname(r.ejected))} röstades ut</h1>`;
-      if (g.cfg.confirmEjects) {
-        const what = role.id === 'impostor' ? 'en impostor' : imp ? `${role.name}, i impostors lag` : role.id === 'crew' ? 'inte impostor' : `${role.name} – inte impostor`;
-        hero += `<div class="role-reveal seq" style="--s:2.4;color:${imp ? 'var(--ox)' : 'var(--forest)'}">${esc(pname(r.ejected))} var ${esc(what)}.</div>
-          <div class="left seq" style="--s:3">${r.impostorsLeft} impostor${r.impostorsLeft === 1 ? '' : 's'} kvar</div>`;
-        tallyDelay = 3.6;
-      }
-    } else {
-      const why = r.tie ? 'Rösterna stod lika.' : r.skip > 0 ? 'Flest valde att avstå.' : 'Ingen röstade.';
-      hero += `<div class="ornament seq" style="--s:.8"><i></i>❦<i></i></div><h1 class="seq" style="--s:1.2">Ingen röstades ut</h1><div class="sub seq" style="--s:1.8">${why}</div>`;
-      tallyDelay = 2.4;
-    }
-    $('#r-hero').innerHTML = hero;
-    const voters = target => Object.entries(r.votes).filter(([, v]) => v === target).map(([p]) => avatar(p, 'xs')).join('');
-    const rows = Object.entries(r.tally).sort((a, b) => b[1] - a[1]).map(([p, n]) =>
-      `<div class="trow ${p === r.ejected ? 'top' : ''}"><div class="who">${avatar(p, 'sm')}<span>${esc(pname(p))}</span></div><div class="voters">${voters(p)}</div><div class="n">${n}</div></div>`);
-    rows.push(`<div class="trow"><div class="who"><span class="av sm init" style="background:var(--muted)">–</span><span>Avstod</span></div><div class="voters">${voters('skip')}</div><div class="n">${r.skip}</div></div>`);
-    if (r.noVote.length) rows.push(`<div class="trow"><div class="who"><span class="av sm init" style="background:var(--muted)">·</span><span>Röstade inte</span></div><div class="voters">${r.noVote.map(p => avatar(p, 'xs')).join('')}</div><div class="n">${r.noVote.length}</div></div>`);
-    $('#r-tally').innerHTML = rows.join('');
-    $$('#r-tally .trow').forEach((el, i) => { el.style.animationDelay = `${tallyDelay + i * 0.25}s`; });
-  }
-  const ending = winnerOf(g);
-  const secs = Math.max(0, Math.ceil(rem / 1000));
-  $('#r-next').textContent = ending ? `Spelet avgörs om ${secs} s…` : `Runda ${roman(g.round + 1)} börjar om ${secs} s – sprid ut er.`;
-  $('#r-skip').textContent = ending ? 'Visa slutresultatet' : 'Starta nästa runda nu';
+  const key = `${g.id}:${g.round}:${r.ejected || ''}:${innerWidth}x${innerHeight}`;
+  if (stage.key === key) return;
+  clearStage();
+  stage.key = key;
+  buildStage(g, r);
 }
-$('#r-skip').addEventListener('click', () => {
+
+/** Enkel, deterministisk slump (samma skärvor på alla telefoner). */
+function seeded(str) {
+  let h = 2166136261;
+  for (const c of String(str)) h = Math.imul(h ^ c.charCodeAt(0), 16777619);
+  return () => { h = Math.imul(h ^ (h >>> 15), 2246822507); h = Math.imul(h ^ (h >>> 13), 3266489909); h ^= h >>> 16; return (h >>> 0) / 4294967296; };
+}
+function shardsHTML(pid) {
+  const rnd = seeded('shard' + pid);
+  const K = 7, cx = 44 + rnd() * 12, cy = 44 + rnd() * 12, R = 80;
+  const ang = Array.from({ length: K }, (_, j) => (j + (rnd() - 0.5) * 0.5) * (Math.PI * 2 / K));
+  const pt = a => `${(cx + R * Math.cos(a)).toFixed(1)}% ${(cy + R * Math.sin(a)).toFixed(1)}%`;
+  return ang.map((a, j) => {
+    const b = j === K - 1 ? ang[0] + Math.PI * 2 : ang[j + 1];
+    const mid = (a + b) / 2;
+    return `<div class="rs-sh" data-a="${mid.toFixed(3)}" style="clip-path:polygon(${cx.toFixed(1)}% ${cy.toFixed(1)}%, ${pt(a)}, ${pt(mid)}, ${pt(b)})">${avatar(pid)}</div>`;
+  }).join('');
+}
+
+function ejectWhat(g, r) {
+  const role = g.roleDefs[r.ejectedRole];
+  const imp = role.team === 'impostor';
+  const what = role.id === 'impostor' ? 'impostor' : imp ? `${role.name}, i impostors lag` : role.id === 'crew' ? 'inte impostor' : `${role.name} – inte impostor`;
+  return { imp, what };
+}
+
+function resultCardFaces(g, r) {
+  const ej = r.ejected;
+  if (!ej) {
+    const why = r.tie ? 'Rösterna stod lika.' : r.skip > 0 ? 'Flest valde att avstå.' : 'Ingen röstade.';
+    return `<div class="card-face rs-front empty" style="--rc:var(--brass)"><div class="corner tl"><b>–</b></div><div class="corner br"><b>–</b></div>
+      <div class="rs-fbody"><div class="rs-orn">— ❦ —</div><div class="rs-name">Ingen röstades ut</div><div class="rs-why">${why}</div></div></div>`;
+  }
+  const ini = esc(pname(ej).slice(0, 1).toUpperCase());
+  const front = `<div class="card-face rs-front" style="--rc:var(--red)"><div class="corner tl"><b>${ini}</b></div><div class="corner br"><b>${ini}</b></div>
+    <div class="rs-fbody"><div class="rs-pslot"><div class="rs-pimg">${avatar(ej)}</div></div><div class="rs-name" style="--n:${fitN(pname(ej))}">${esc(pname(ej))}</div><div class="rs-out">Röstades ut</div></div></div>`;
+  const back = g.cfg.confirmEjects ? roleFace(g, ej, false)
+    : `<div class="card-face card-front" style="--rc:#4A443B"><div class="corner tl"><b>?</b></div><div class="corner br"><b>?</b></div>
+        <div class="cf-who">${esc(pname(ej))}</div>
+        <div class="cf-body"><div class="cf-icon">${ICONS.mask}</div><div class="cf-name" style="--n:7">Hemlig</div><div class="cf-orn">— ❦ —</div><p class="cf-desc">Rollen visas inte när någon röstas ut.</p></div></div>`;
+  return front + back;
+}
+
+function buildStage(g, r) {
+  const el0 = now() - g.phaseStart; // hur långt in i koreografin vi redan är
+  stage.el0 = el0;
+  const EASE = 'cubic-bezier(.16,1,.3,1)', IN = 'cubic-bezier(.55,0,.75,.2)';
+  /** En animation per element och egenskap: [[ms, {stil}, easing till nästa], ...] */
+  const track = (node, tl) => {
+    if (!node) return;
+    const t0 = tl[0][0], span = Math.max(1, tl[tl.length - 1][0] - t0);
+    const kf = tl.map(([t, props, ez]) => ({ ...props, offset: (t - t0) / span, easing: ez || 'linear' }));
+    stage.anims.push(node.animate(kf, { duration: span, delay: t0 - el0, fill: 'both' }));
+  };
+  const cue = (ms, fn) => { const d = ms - el0; if (d > -250) stage.timers.push(setTimeout(fn, Math.max(0, d))); };
+
+  // Topp 3 – "avstå" räknas som ett eget alternativ.
+  const entries = Object.entries(r.tally).map(([id, n]) => ({ id, n }));
+  if (r.skip) entries.push({ id: 'skip', n: r.skip });
+  entries.sort((a, b) => b.n - a.n || (a.id === 'skip') - (b.id === 'skip') || g.pids.indexOf(a.id) - g.pids.indexOf(b.id));
+  const top = entries.slice(0, 3);
+  const ej = r.ejected;
+  const disc = id => (id === 'skip' ? `<div class="av init skipav">${ICONS.skip}</div>` : avatar(id));
+  const order = [1, 0, 2].filter(i => top[i]); // 2:a till vänster, 1:a i mitten, 3:e till höger
+  const ending = winnerOf(g);
+
+  let after = '';
+  if (ej) {
+    if (g.cfg.confirmEjects) {
+      const { imp, what } = ejectWhat(g, r);
+      after = `<div class="${imp ? 'bad' : 'good'}">${esc(pname(ej))} var ${esc(what)}.</div><div class="caps">${r.impostorsLeft} impostor${r.impostorsLeft === 1 ? '' : 's'} kvar</div>`;
+    } else after = `<div>Rollen förblir hemlig.</div>`;
+    if (ej === me()) after += '<div class="caps">Du är ute ur spelet</div>';
+  }
+  const wall = g.pids.map((p, i) => {
+    const deadBefore = !g.alive[p] && p !== ej;
+    return `<div class="rs-w ${deadBefore ? 'dead' : ''} ${p === ej ? 'ej' : ''}" data-i="${i}"><div class="rs-wav">${avatar(p)}${p === ej ? `<i class="rs-flash"></i><div class="rs-shards">${shardsHTML(p)}</div>` : ''}</div><span>${esc(pname(p))}</span></div>`;
+  }).join('');
+
+  stageEl.innerHTML = `
+    <div class="rs-title caps">Rösterna är räknade</div>
+    <div class="rs-chart">${top.length ? `<div class="rs-cols">${order.map(i => `
+      <div class="rs-col p${i + 1}" data-i="${i}"><div class="rs-zone"><div class="rs-bar ${i === 0 && ej ? 'win' : ''}">
+        <span class="rs-n">0</span><div class="rs-disc"><div class="rs-spin"><div class="rs-df">?</div><div class="rs-db">${disc(top[i].id)}</div></div></div>
+      </div></div><div class="rs-lbl">${esc(top[i].id === 'skip' ? 'Avstå' : pname(top[i].id))}</div></div>`).join('')}</div><i class="rs-base"></i>`
+      : '<div class="rs-none">Inga röster lades</div>'}
+    </div>
+    ${ej ? `<div class="rs-fly"><div class="rs-spin"><div class="rs-df">?</div><div class="rs-db">${avatar(ej)}</div></div></div>` : ''}
+    <div class="rs-cardwrap"><div class="rs-card"><div class="card-inner">${resultCardFaces(g, r)}</div></div></div>
+    <div class="rs-after">${after}</div>
+    <div class="rs-wall">${wall}</div>
+    <div class="rs-next"><div class="caps">${ending ? 'Spelet avgörs om' : `Runda ${roman(g.round + 1)} börjar om`}</div>
+      <div class="timer-time small" id="r-time"></div>
+      ${ending ? '' : '<div class="sub">Sprid ut er.</div>'}
+      <button class="btn host-only" id="r-skip">${ending ? 'Visa slutresultatet' : 'Starta nästa runda nu'}</button></div>`;
+  lastTimeKey = '';
+
+  // Staplarnas slutliga höjd (px) – sätts innan vi mäter, animationerna börjar från 0.
+  const zone = stageEl.querySelector('.rs-zone');
+  const barMax = zone ? Math.max(40, zone.clientHeight - 96) : 0;
+  const max = top[0]?.n || 1;
+  const H = top.map(e => Math.max(8, Math.round(barMax * e.n / max)));
+  stage.bars = [];
+  for (const col of stageEl.querySelectorAll('.rs-col')) {
+    const i = +col.dataset.i;
+    const bar = col.querySelector('.rs-bar');
+    bar.style.height = H[i] + 'px';
+    stage.bars.push({ bar, n: top[i].n, h: H[i], num: bar.querySelector('.rs-n'), shown: null });
+  }
+  let geo = null; // var 1:a platsens skiva står och var den ska landa på kortet
+  if (ej) {
+    const sR = stageEl.getBoundingClientRect();
+    const a = stageEl.querySelector('.rs-col.p1 .rs-disc').getBoundingClientRect();
+    const b = stageEl.querySelector('.rs-pimg').getBoundingClientRect();
+    geo = {
+      PW: b.width, dw: a.width,
+      ax: a.left + a.width / 2 - sR.left, ay: a.top + a.height / 2 - sR.top,
+      bx: b.left + b.width / 2 - sR.left, by: b.top + b.height / 2 - sR.top,
+    };
+  }
+
+  // 1. Röstkortet åker ner och krymper, rubrik och knappar tonar bort.
+  track(carEl, [[0, { transform: 'none', opacity: 1 }, IN], [1000, { transform: 'translateY(62vh) scale(.82)', opacity: 0 }]]);
+  for (const n of [$('#v-head'), $('#v-foot')]) track(n, [[0, { opacity: 1, transform: 'none' }, IN], [450, { opacity: 0, transform: 'translateY(-10px)' }]]);
+
+  // 2. Diagrammet: 3:e plats, 2:a, en paus – sedan 1:a, långsamt tills den passerat 2:a, sedan fort.
+  const B3 = 1500, B2 = 2700, B1 = 4300;
+  let R; // ögonblicket då diagrammet är klart och bilderna visas
+  if (!top.length) R = 2600;
+  else {
+    const h1 = H[0], h2 = top[1] ? H[1] : 0;
+    const q = h2 / h1;
+    let tl;
+    if (!top[1]) tl = [[B1, { height: '0px' }, 'cubic-bezier(.6,0,.3,1)'], [B1 + 2300, { height: h1 + 'px' }]];
+    else if (q >= 0.999) tl = [[B1, { height: '0px' }, 'cubic-bezier(.3,.1,.5,1)'], [B1 + 2600, { height: h1 + 'px' }]];
+    else {
+      const A = 1500 + 1300 * q, B = 450 + 600 * (1 - q);
+      tl = [[B1, { height: '0px' }, 'cubic-bezier(.35,.15,.55,1)'], [B1 + A, { height: h2 + 'px' }, 'cubic-bezier(.25,.75,.35,1)'], [B1 + A + B, { height: h1 + 'px' }]];
+    }
+    R = tl[tl.length - 1][0] + 350;
+    for (const col of stageEl.querySelectorAll('.rs-col')) {
+      const i = +col.dataset.i;
+      const bar = col.querySelector('.rs-bar');
+      if (i === 2) track(bar, [[B3, { height: '0px' }, 'cubic-bezier(.2,.8,.3,1)'], [B3 + 1000, { height: H[2] + 'px' }]]);
+      if (i === 1) track(bar, [[B2, { height: '0px' }, 'cubic-bezier(.2,.8,.3,1)'], [B2 + 1100, { height: H[1] + 'px' }]]);
+      if (i === 0) track(bar, tl);
+    }
+  }
+  const title = stageEl.querySelector('.rs-title');
+  track(title, [[600, { opacity: 0, transform: 'translateY(14px)' }, EASE], [1400, { opacity: 1, transform: 'none' }],
+    [R + 1400, { opacity: 1, transform: 'none' }, IN], [R + 1900, { opacity: 0, transform: 'translateY(-14px)' }]]);
+  track(stageEl.querySelector('.rs-chart'), [[800, { opacity: 0, transform: 'translateY(18px)' }, EASE], [1600, { opacity: 1, transform: 'none' }],
+    [R + 1400, { opacity: 1, transform: 'none' }, IN], [R + 2000, { opacity: 0, transform: 'translateY(-26px)' }]]);
+  track(stageEl.querySelector('.rs-base'), [[900, { transform: 'scaleX(0)' }, EASE], [1900, { transform: 'scaleX(1)' }]]);
+
+  // Skivorna med "?" – vänds först när diagrammet är klart, så ingen vet vem det är.
+  const P = 'perspective(500px)';
+  for (const col of stageEl.querySelectorAll('.rs-col')) {
+    const i = +col.dataset.i, k = order.indexOf(i);
+    const d = col.querySelector('.rs-disc'), spin = d.querySelector('.rs-spin'), n = col.querySelector('.rs-n'), lbl = col.querySelector('.rs-lbl');
+    const t0 = 1000 + k * 140;
+    const pop = [[t0, { transform: `${P} scale(.3) rotateY(0deg)` }, 'cubic-bezier(.3,1.5,.5,1)'], [t0 + 700, { transform: `${P} scale(1) rotateY(0deg)` }]];
+    track(n, [[t0, { opacity: 0 }], [t0 + 500, { opacity: 1 }]]);
+    if (i === 0 && ej) {
+      // 1:a platsens skiva tas över av en kopia som snurrar, växer och flyger till kortet.
+      track(d, [[t0, { opacity: 0 }], [t0 + 450, { opacity: 1 }], [R, { opacity: 1 }], [R + 10, { opacity: 0 }]]);
+      track(spin, pop);
+    } else {
+      const rt = R + (i === 0 ? 0 : 250 + k * 120);
+      track(d, [[t0, { opacity: 0 }], [t0 + 450, { opacity: 1 }]]);
+      track(spin, [...pop, [rt, { transform: `${P} scale(1) rotateY(0deg)` }, 'cubic-bezier(.3,1.3,.5,1)'], [rt + 850, { transform: `${P} scale(1) rotateY(180deg)` }]]);
+      track(lbl, [[rt + 300, { opacity: 0, transform: 'translateY(6px)' }, EASE], [rt + 900, { opacity: 1, transform: 'none' }]]);
+    }
+  }
+  if (!top.length) track(stageEl.querySelector('.rs-none'), [[900, { opacity: 0, transform: 'translateY(10px)' }, EASE], [1700, { opacity: 1, transform: 'none' }]]);
+
+  // 3. Kortet glider in underifrån.
+  const card = stageEl.querySelector('.rs-card');
+  const inner = card.querySelector('.card-inner');
+  const after_ = stageEl.querySelector('.rs-after');
+  const off = { transform: 'translateY(105vh) rotate(7deg)', opacity: 1 };
+  const on = { transform: 'none', opacity: 1 };
+  const down = { transform: 'translateY(70vh) scale(.84)', opacity: 0 };
+  let W; // väggen med alla bilder
+  if (ej) {
+    const fly = stageEl.querySelector('.rs-fly');
+    const pimg = stageEl.querySelector('.rs-pimg');
+    const { PW, ax, ay, bx, by } = geo;
+    Object.assign(fly.style, { left: `${ax - PW / 2}px`, top: `${ay - PW / 2}px`, width: `${PW}px`, height: `${PW}px` });
+    fly.style.setProperty('--P', PW + 'px');
+    const s0 = geo.dw / PW, sBig = 1.14;
+    const hx = bx - ax, hy = by - Math.min(90, PW * 0.55) - ay; // svävar ovanför platsen på kortet
+    const T = (x, y, s, deg) => `translate(${x.toFixed(1)}px,${y.toFixed(1)}px) perspective(900px) scale(${s.toFixed(3)}) rotateY(${deg}deg)`;
+    track(fly, [[R, { opacity: 0 }], [R + 10, { opacity: 1 }], [R + 3000, { opacity: 1 }], [R + 3010, { opacity: 0 }]]);
+    track(fly.querySelector('.rs-spin'), [
+      [R, { transform: T(0, 0, s0, 0) }, 'cubic-bezier(.45,0,.2,1)'],
+      [R + 1500, { transform: T(hx, hy, sBig, 1260) }],
+      [R + 2300, { transform: T(hx, hy, sBig, 1260) }, 'cubic-bezier(.5,0,.8,.45)'],
+      [R + 2850, { transform: T(bx - ax, by - ay, 0.97, 1260) }, 'cubic-bezier(.2,.8,.4,1)'],
+      [R + 3010, { transform: T(bx - ax, by - ay, 1, 1260) }],
+    ]);
+    track(pimg, [[R + 3000, { opacity: 0 }], [R + 3010, { opacity: 1 }]]);
+    track(card, [[R + 1300, off, EASE], [R + 2350, on], [R + 2850, on, 'ease-out'], [R + 2960, { transform: 'scale(.965)', opacity: 1 }, 'cubic-bezier(.3,1.6,.5,1)'],
+      [R + 3400, on], [R + 8700, on, IN], [R + 9600, down]]);
+    track(stageEl.querySelector('.rs-out'), [[R + 3500, { opacity: 0, transform: 'scale(1.7)' }, 'cubic-bezier(.2,1.3,.4,1)'], [R + 4000, { opacity: 1, transform: 'none' }]]);
+    // 4. Kortet vänds och visar rollen.
+    track(inner, [[R + 5300, { transform: 'rotateY(0deg)' }, 'cubic-bezier(.3,1.2,.4,1)'], [R + 6500, { transform: 'rotateY(180deg)' }]]);
+    track(after_, [[R + 6500, { opacity: 0, transform: 'translateY(12px)' }, EASE], [R + 7300, { opacity: 1, transform: 'none' }],
+      [R + 8700, { opacity: 1, transform: 'none' }, IN], [R + 9200, { opacity: 0, transform: 'translateY(10px)' }]]);
+    W = R + 9500;
+    cue(R + 600, () => { sound.reveal(); vibrate(30); });
+    cue(R + 2850, () => { sound.flip(); vibrate(25); });
+    cue(R + 3500, () => { sound.seal(); vibrate([40, 50, 90]); });
+    cue(R + 5300, () => sound.flip());
+    cue(R + 6000, () => { if (g.cfg.confirmEjects && ejectWhat(g, r).imp) sound.go(); else sound.reveal(); });
+  } else {
+    track(card, [[R + 1500, off, EASE], [R + 2550, on], [R + 5600, on, IN], [R + 6500, down]]);
+    W = R + 6400;
+    cue(R + 300, () => sound.reveal());
+  }
+
+  // 5. Väggen med allas bilder. Den utröstades bild krossas och blir grå.
+  stageEl.querySelectorAll('.rs-w').forEach((w, k) => {
+    track(w, [[W + k * 55, { opacity: 0, transform: 'translateY(16px) scale(.85)' }, EASE], [W + k * 55 + 700, { opacity: 1, transform: 'none' }]]);
+  });
+  let N = W + 1500;
+  const ejW = stageEl.querySelector('.rs-w.ej');
+  if (ejW) {
+    const S = W + 1700;
+    const wav = ejW.querySelector('.rs-wav');
+    track(wav, [[S - 460, { transform: 'none' }], [S - 370, { transform: 'translateX(-3px) rotate(-4deg)' }], [S - 280, { transform: 'translateX(3px) rotate(4deg)' }],
+      [S - 190, { transform: 'translateX(-2px) rotate(-2deg)' }], [S - 100, { transform: 'translateX(1px) rotate(1deg)' }], [S, { transform: 'none' }]]);
+    track(ejW.querySelector('.rs-wav > .av'), [[S, { opacity: 0 }], [S + 10, { opacity: 0.45 }]]);
+    track(ejW.querySelector('span'), [[S, { opacity: 1 }], [S + 700, { opacity: 0.45 }]]);
+    track(ejW.querySelector('.rs-flash'), [[S - 10, { opacity: 0, transform: 'scale(.7)' }], [S, { opacity: 0.9, transform: 'scale(.7)' }, EASE], [S + 650, { opacity: 0, transform: 'scale(1.9)' }]]);
+    const rnd = seeded('fly' + ej);
+    ejW.querySelectorAll('.rs-sh').forEach(sh => {
+      const a = +sh.dataset.a, dist = 38 + rnd() * 34, rot = (rnd() - 0.5) * 160;
+      const dx = Math.cos(a) * dist, dy = Math.sin(a) * dist;
+      track(sh, [[S, { transform: 'none', opacity: 1 }, 'cubic-bezier(.12,.8,.3,1)'],
+        [S + 380, { transform: `translate(${(dx * 0.75).toFixed(1)}px,${(dy * 0.75).toFixed(1)}px) rotate(${(rot * 0.6).toFixed(0)}deg)`, opacity: 1 }, 'ease-in'],
+        [S + 1150, { transform: `translate(${dx.toFixed(1)}px,${(dy + 34).toFixed(1)}px) rotate(${rot.toFixed(0)}deg) scale(.7)`, opacity: 0 }]]);
+    });
+    cue(S, () => { sound.shatter(); vibrate([20, 30, 70]); });
+    N = S + 1300;
+  }
+  // 6. Nedräkningen till nästa runda.
+  track(stageEl.querySelector('.rs-next'), [[N, { opacity: 0, transform: 'translateY(16px)', visibility: 'hidden' }], [N + 10, { opacity: 0, transform: 'translateY(16px)', visibility: 'visible' }, EASE],
+    [N + 900, { opacity: 1, transform: 'none', visibility: 'visible' }]]);
+  cue(N, () => sound.go());
+}
+stageEl.addEventListener('click', e => {
+  if (!e.target.closest('#r-skip')) return;
   const g = state.game;
   if (g && g.phase === 'result') emit('advance', { gid: g.id, phase: 'result', round: g.round });
 });
+/** Siffrorna på staplarna räknas upp i takt med att de växer. */
+function tickBars() {
+  for (const b of stage.bars) {
+    const v = Math.round(b.n * Math.min(1, b.bar.offsetHeight / b.h));
+    if (b.shown === v) continue;
+    if (b.shown != null && v > b.shown) sound.card();
+    b.shown = v;
+    b.num.textContent = v;
+  }
+}
 
 /* ---------- slut ---------- */
 function renderEnded(g) {
@@ -1230,15 +1672,16 @@ function phaseEffects(g) {
   if (key === ui.lastPhaseKey) return;
   const first = ui.lastPhaseKey === null;
   ui.lastPhaseKey = key;
-  ui.vote = null;
+  ui.voteArm = null;
   ui.killArm = null;
   if (first || !g) return;
   switch (g.phase) {
     case 'roles': sound.deal(); vibrate(60); break;
     case 'mingle': sound.go(); vibrate(200); break;
-    case 'discuss': sound.alarm(); vibrate([400, 150, 400, 150, 400]); break;
+    case 'gather': sound.alarm(); vibrate([400, 150, 400, 150, 400, 150, 400]); break;
+    case 'discuss': sound.go(); vibrate(150); break;
     case 'vote': sound.deal(); vibrate(80); break;
-    case 'result': sound.reveal(); break;
+    case 'votecards': sound.flip(); vibrate(40); break;
     case 'ended': sound.end(); vibrate([200, 100, 200]); break;
   }
 }
@@ -1605,6 +2048,11 @@ const sound = (() => {
     go() { bell(523, 0, 0.1); bell(784, 0.25, 0.1); },
     deal() { for (let i = 0; i < 4; i++) tone(1800, 0.05, { type: 'triangle', vol: 0.04, at: i * 0.09, slide: 900 }); },
     tick() { tone(1500, 0.04, { type: 'triangle', vol: 0.05 }); },
+    card() { tone(1100, 0.03, { type: 'triangle', vol: 0.025, slide: 700 }); },
+    shatter() {
+      [3100, 2500, 3700, 2000, 2900].forEach((f, i) => tone(f, 0.09, { type: 'triangle', vol: 0.05, at: i * 0.035, slide: f * 0.6 }));
+      tone(120, 0.35, { vol: 0.16, slide: 50 });
+    },
     flip() { tone(500, 0.12, { type: 'triangle', vol: 0.05, slide: 900 }); },
     seal() { tone(180, 0.25, { vol: 0.2, slide: 90 }); bell(1046, 0.1, 0.06); },
     shutter() { tone(2400, 0.04, { type: 'square', vol: 0.03 }); tone(1600, 0.05, { type: 'square', vol: 0.03, at: 0.07 }); },
@@ -1672,7 +2120,7 @@ function frame() {
     const txt = fmtTime(rem);
     const el = $(sel);
     const key = g.phase + txt;
-    if (key !== lastTimeKey) {
+    if (el && key !== lastTimeKey) {
       lastTimeKey = key;
       if (el.classList.contains('timer-time')) setTimerDigits(el, txt); else el.textContent = txt;
       const sec = Math.ceil(rem / 1000);
@@ -1683,6 +2131,7 @@ function frame() {
   } else {
     document.body.classList.remove('urgent');
   }
+  if (g && g.phase === 'result' && ui.screen === 'vote' && stage.bars.length) tickBars();
   if (g && g.phase === 'intro') {
     const c = $('#intro-count');
     const v = String(Math.max(1, Math.ceil((g.phaseEnd - t) / 1000)));
@@ -1722,5 +2171,5 @@ function frame() {
     refresh();
   }, 250);
   requestAnimationFrame(frame);
-  window.impost = { get state() { return state; }, get net() { return net; }, get relay() { return relay; }, get session() { return session; }, emit, now, reach: () => [...wantedPids()].filter(reachable).length };
+  window.impost = { get state() { return state; }, get net() { return net; }, get relay() { return relay; }, get session() { return session; }, emit, now, reach: () => [...wantedPids()].filter(reachable).length, get car() { return car; }, get stage() { return stage; } };
 })();

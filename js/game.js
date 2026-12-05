@@ -5,7 +5,8 @@
 
 export const HOST = 'host';
 export const INTRO_TIME = 8;   // s – "Runda I"-skärmen
-export const RESULT_TIME = 20; // s – visa utröstning
+export const RESULT_TIME = 34; // s – resultatkoreografi (~18 s) + nedräkning till nästa runda
+export const GATHER_FALLBACK = 20; // s – därefter får vem som helst starta mötet (om värden är borta)
 export const SETTLE_ALL_SEEN = 1500; // ms paus när alla låst sina kort
 export const SETTLE_ALL_VOTED = 2500; // ms paus när alla röstat
 
@@ -204,10 +205,11 @@ function simulate(S, evs, now) {
     setPhase('mingle', t, cfg.roundTime);
     g.roundStart = t; g.meeting = null; g.result = null; g.pending = null;
   };
+  // Möte: först samlas alla (ingen timer) – värden startar diskussionen.
   const startMeeting = (t, m) => {
     g.meeting = { ...m, t, round: g.round };
     g.votes = {};
-    setPhase('discuss', t, cfg.discussTime);
+    setPhase('gather', t, null);
   };
   const finishVote = t => {
     const tally = {};
@@ -245,6 +247,7 @@ function simulate(S, evs, now) {
       case 'roles': setPhase('intro', t, INTRO_TIME); break;
       case 'intro': g.round = 1; startRound(t); break;
       case 'mingle': startMeeting(t, { kind: 'timer' }); break;
+      case 'gather': setPhase('discuss', t, cfg.discussTime); break;
       case 'discuss': setPhase('vote', t, cfg.voteTime); break;
       case 'vote': finishVote(t); break;
       case 'votecards': showResult(t); break;
@@ -293,6 +296,13 @@ function simulate(S, evs, now) {
         if ((g.emergUsed[p] || 0) >= cfg.emergencies) return;
         g.emergUsed[p] = (g.emergUsed[p] || 0) + 1;
         startMeeting(e.t, { kind: 'emergency', by: p });
+        return;
+      }
+      case 'meetstart': {
+        if (g.phase !== 'gather' || e.round !== g.round) return;
+        if (e.from !== HOST && !pids.includes(e.from)) return;
+        if (e.from !== HOST && e.t - g.phaseStart < GATHER_FALLBACK * 1000 - 1500) return;
+        setPhase('discuss', e.t, cfg.discussTime);
         return;
       }
       case 'vote': {
